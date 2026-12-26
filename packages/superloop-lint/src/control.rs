@@ -43,7 +43,7 @@ use crate::plan::{
     ControlObservationPlan, ControlWritePlan, CorpusPlan, ExecutionPlan, PartitionPlan,
 };
 use crate::reference::Lexicon;
-use crate::report::{CheckReport, verify_write_guard};
+use crate::report::CheckReport;
 use crate::snapshot::{
     Allowance, DIRECTORY, LISTS_FILE, OwnerRow, Pair, PathCount, Rows, Snapshot,
 };
@@ -335,21 +335,22 @@ fn observe(
                 report.get_or_insert_with(|| crate::application::check_with_plan(execution));
             for reported in &report.findings {
                 let finding = &reported.finding;
-                if evaluation_failure(finding) {
-                    let owner = crate::application::governing_owner(route.partition(), finding);
-                    if owner.is_none() || owner == Some(route.owner()) {
-                        observation.failed = true;
-                        observation
-                            .explanations
-                            .push(format!("{finding} prevents complete observation"));
-                    }
+                if reported.read_policy.is_none() && prevents_comparison(&route, finding) {
+                    observation.failed = true;
+                    observation
+                        .explanations
+                        .push(format!("{finding} prevents complete observation"));
                 }
             }
             observation.complete = allowance_route_complete(
                 &route,
-                report.findings.iter().map(|reported| &reported.finding),
+                report
+                    .findings
+                    .iter()
+                    .filter(|reported| reported.read_policy.is_none())
+                    .map(|reported| &reported.finding),
             );
-            observe_fingerprints(root, &route, report, &mut observation);
+            observe_fingerprints(&route, report, &mut observation);
         }
         _ => observation
             .explanations
@@ -382,11 +383,16 @@ pub fn allowance_route_complete<'a>(
             .deferred_policies()
             .iter()
             .any(|deferred| deferred.owner == route.owner() && deferred.policy == route.policy())
-        && !findings.into_iter().any(|finding| {
-            evaluation_failure(finding)
-                && crate::application::governing_owner(route.partition(), finding)
-                    .is_none_or(|owner| owner == route.owner())
-        })
+        && !findings
+            .into_iter()
+            .any(|finding| prevents_comparison(route, finding))
+}
+
+fn prevents_comparison(route: &ControlObservationPlan<'_>, finding: &Finding) -> bool {
+    evaluation_failure(finding)
+        && (crate::application::governing_owner(route.partition(), finding)
+            .is_none_or(|owner| owner == route.owner())
+            || matches!(route.observer(), Some(Observer::LabelGraph)))
 }
 
 /// Evaluation failures that prevent a pair from claiming a complete observation.
@@ -395,7 +401,7 @@ pub fn allowance_route_complete<'a>(
     clippy::too_many_lines,
     reason = "every finding variant is classified explicitly"
 )]
-const fn evaluation_failure(finding: &Finding) -> bool {
+pub const fn evaluation_failure(finding: &Finding) -> bool {
     match finding {
         Finding::TraversalFailure { .. }
         | Finding::SourceParseFailure { .. }
@@ -514,17 +520,16 @@ const fn evaluation_failure(finding: &Finding) -> bool {
 }
 
 fn observe_fingerprints(
-    root: &Path,
     route: &ControlObservationPlan<'_>,
     report: &CheckReport,
     observation: &mut Observation,
 ) {
-    let mut join = crate::application::EmittingPolicy::new(root);
     let mut details = BTreeMap::<String, (String, u64)>::new();
 
     for reported in &report.findings {
         let finding = &reported.finding;
-        let policy = join.of_with_producer(finding, reported.producer);
+        let policy =
+            crate::application::EmittingPolicy::of_with_producer(finding, reported.producer);
         let owner = crate::application::governing_owner(route.partition(), finding);
         let location = finding
             .primary_location()
@@ -627,11 +632,27 @@ fn observe_burn(
     let Some(list) = planned.or(compatibility.as_ref()) else {
         return;
     };
-    let (censused, _findings) = census(root, list, route.corpus(), route.partition().attribution());
+    let (censused, findings) = census(root, list, route.corpus(), route.partition().attribution());
 
     // A census declared over the corpus root is observed entire, because the
     // ratchet it earns is the repository's rather than any share's.
     let whole = list.spans_corpus();
+
+    record_failures(
+        observation,
+        findings.into_iter().filter(|finding| {
+            let Finding::TraversalFailure { path, .. } = finding else {
+                return true;
+            };
+            whole
+                || BytePath::decode(path).map_or(true, |path| {
+                    route
+                        .partition()
+                        .owner(&path)
+                        .is_none_or(|owner| owner == route.owner())
+                })
+        }),
+    );
 
     for row in censused.rows() {
         let Ok(path) = BytePath::decode(&row.path) else {
@@ -647,6 +668,13 @@ fn observe_burn(
                 .rows
                 .insert(Identity::Path { path }, row.count as u64);
         }
+    }
+}
+
+fn record_failures(observation: &mut Observation, failures: impl IntoIterator<Item = Finding>) {
+    for failure in failures {
+        observation.failed = true;
+        observation.explanations.push(failure.to_string());
     }
 }
 
@@ -668,7 +696,8 @@ fn observe_spdx(root: &Path, route: &ControlObservationPlan<'_>, observation: &m
         .cloned()
         .collect();
 
-    for path in violating_paths(root, route.snapshot().spdx(), &governed) {
+    let mut errors = Vec::new();
+    for path in violating_paths(root, route.snapshot().spdx(), &governed, &mut errors) {
         observation
             .rows
             .insert(Identity::Path { path: path.clone() }, 1);
@@ -684,6 +713,7 @@ fn observe_spdx(root: &Path, route: &ControlObservationPlan<'_>, observation: &m
             )
         })
         .collect();
+    record_failures(observation, errors);
 }
 
 fn observe_interchange(
@@ -708,7 +738,8 @@ fn observe_interchange(
         .cloned()
         .collect();
 
-    for path in crate::interchange::violating_paths(root, &governed) {
+    let mut errors = Vec::new();
+    for path in crate::interchange::violating_paths(root, &governed, &mut errors) {
         observation
             .rows
             .insert(Identity::Path { path: path.clone() }, 1);
@@ -724,6 +755,7 @@ fn observe_interchange(
             )
         })
         .collect();
+    record_failures(observation, errors);
 }
 
 fn observe_text_names(route: &ControlObservationPlan<'_>, observation: &mut Observation) {
@@ -763,9 +795,13 @@ fn observe_file_path_citations(
         .cloned()
         .collect();
 
-    for (path, count) in
-        crate::reference::counted(&crate::reference::census(root, &lexicon, &governed))
-    {
+    let mut errors = Vec::new();
+    for (path, count) in crate::reference::counted(&crate::reference::census(
+        root,
+        &lexicon,
+        &governed,
+        &mut errors,
+    )) {
         observation
             .rows
             .insert(Identity::Path { path: path.clone() }, count);
@@ -776,6 +812,7 @@ fn observe_file_path_citations(
         .filter(|excluded| excluded.owner == route.owner())
         .map(|excluded| crate::reference::exclusion_line(&excluded.path, &excluded.name))
         .collect();
+    record_failures(observation, errors);
 }
 
 /// Whether the inclusion relation attributes a path to exactly this owner.
@@ -1624,7 +1661,17 @@ pub fn maintain_generated_with_plan(
             crate::observation::FailureClass::Usage,
         );
     }
-    let (_counts, mut coherence) = verify_write_guard(plan.guard());
+    let walk_errors: Vec<_> = plan
+        .execution()
+        .topology()
+        .corpus()
+        .findings()
+        .iter()
+        .filter(|finding| matches!(finding, Finding::TraversalFailure { .. }))
+        .cloned()
+        .collect();
+    let mut reads = Vec::new();
+    let (_counts, mut coherence) = crate::application::maintenance_guard(plan.guard(), &mut reads);
     coherence.retain(|finding| {
         !matches!(
             finding,
@@ -1656,6 +1703,28 @@ pub fn maintain_generated_with_plan(
     let mut failures = coherence.len();
     for pair in &selected {
         let mut observation = observe(root, pair, plan.observation(pair), &mut check_report);
+        if mode == MaintenanceMode::Audit && !walk_errors.is_empty() {
+            record_failures(&mut observation, walk_errors.iter().cloned());
+            observation.complete = false;
+        }
+        for (policy, failure) in &reads {
+            if *policy == pair.policy
+                && match failure {
+                    Finding::TraversalFailure { path, .. } => BytePath::decode(path)
+                        .ok()
+                        .and_then(|path| plan.execution().topology().partition().owner(&path))
+                        .is_none_or(|owner| owner == pair.owner),
+                    _ => true,
+                }
+            {
+                observation.complete = false;
+                observation.failed = true;
+                let reason = failure.to_string();
+                if !observation.explanations.contains(&reason) {
+                    observation.explanations.push(reason);
+                }
+            }
+        }
         let anomalies = declared.anomalies.get(pair).cloned().unwrap_or_default();
         if anomalies
             .iter()
@@ -1767,7 +1836,6 @@ pub fn maintain_generated_with_plan(
             "added": added, "raised": raised, "lowered": lowered, "removed": removed,
         }));
     }
-    let mut emitting = crate::application::EmittingPolicy::new(root);
     let untolerable: Vec<_> = check_report
         .as_ref()
         .map(|report: &CheckReport| {
@@ -1775,21 +1843,23 @@ pub fn maintain_generated_with_plan(
                 .findings
                 .iter()
                 .filter(|reported| {
-                    let handled_path = emitting
-                        .of_with_producer(&reported.finding, reported.producer)
-                        .and_then(|name| catalogued(name).map(|policy| (name, policy)))
-                        .is_some_and(|(name, policy)| {
-                            matches!(policy.codec, Codec::PathCount | Codec::PathSet)
-                                && crate::application::governing_owner(
-                                    plan.topology().partition(),
-                                    &reported.finding,
-                                )
-                                .is_some_and(|owner| {
-                                    selected
-                                        .iter()
-                                        .any(|pair| pair.owner == owner && pair.policy == name)
-                                })
-                        });
+                    let handled_path = crate::application::EmittingPolicy::of_with_producer(
+                        &reported.finding,
+                        reported.producer,
+                    )
+                    .and_then(|name| catalogued(name).map(|policy| (name, policy)))
+                    .is_some_and(|(name, policy)| {
+                        matches!(policy.codec, Codec::PathCount | Codec::PathSet)
+                            && crate::application::governing_owner(
+                                plan.topology().partition(),
+                                &reported.finding,
+                            )
+                            .is_some_and(|owner| {
+                                selected
+                                    .iter()
+                                    .any(|pair| pair.owner == owner && pair.policy == name)
+                            })
+                    });
                     reported.finding.is_failure()
                         && reported.finding.allowance_subject().is_none()
                         && !handled_path

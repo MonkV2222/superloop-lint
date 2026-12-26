@@ -8,6 +8,7 @@
 //! | Test | Area | Claim |
 //! |------|------|-------|
 //! | [`malformed_selected_toml_counts_read_and_parse_failure`] |  | A malformed selected source is acquired, then fails exactly one TOML parse. |
+//! | [`broken_data_sources_cannot_be_appended`] |  | Syntax and decoding failures both leave the selected source incomparable. |
 //! | [`two_rows_acquire_one_toml_source_twice`] |  | Two declaration rows acquire the same source twice. This pins current logical observation accounting, not a requirement to read twice. A future shared source cache can update these counts. |
 //! | [`own_owner_values_are_selected_without_touching_metadata`] |  | Selecting a same-owner TOML value yields one citation at its source line and ignores unselected metadata. |
 //! | [`check_resolves_an_own_owner_data_citation`] |  | A selected same-owner TOML citation resolves to the local prose mint without findings. |
@@ -231,12 +232,9 @@ fn collect_parts(
             Ok(text) => text,
             Err(error) => {
                 add_work(WorkCounter::ReadFailures, 1);
-                findings.push(Finding::DataCitationBadValue {
-                    value: format!("unreadable TOML source: {error}"),
-                    key_path: String::new(),
-                    owner: owner.clone(),
-                    entry: declaration,
-                    location: Location::new(&native, "", 0),
+                findings.push(Finding::TraversalFailure {
+                    path: crate::pattern::display_path(&native),
+                    message: format!("unreadable TOML source: {error}"),
                 });
                 continue;
             }
@@ -259,16 +257,9 @@ fn collect_parts(
         let root = match parsed {
             Ok(root) => root,
             Err(error) => {
-                findings.push(Finding::DataCitationBadValue {
-                    value: format!("malformed TOML source: {error}"),
-                    key_path: String::new(),
-                    owner: owner.clone(),
-                    entry: declaration,
-                    location: Location::new(
-                        &native,
-                        &text,
-                        error.span().map_or(0, |span| span.start),
-                    ),
+                findings.push(Finding::SourceParseFailure {
+                    path: crate::pattern::display_path(&native),
+                    message: format!("malformed TOML source: {error}"),
                 });
                 continue;
             }
@@ -517,7 +508,7 @@ mod tests {
         let captured = record_operation(&PROFILE, Entry::LibraryRoot, |_| collect(&plan));
         assert!(captured.value.0.is_empty());
         assert!(captured.value.1.iter().any(|finding| matches!(
-            finding, Finding::DataCitationBadValue { value, .. }
+            finding, Finding::SourceParseFailure { message: value, .. }
                 if value.starts_with("malformed TOML source:")
         )));
         let row = captured
@@ -529,6 +520,33 @@ mod tests {
         assert_eq!(row.counts[&Counter::ParseAttempts], 1);
         assert_eq!(row.counts[&Counter::ParseFailures], 1);
         assert_eq!(row.counts[&Counter::ParseTomlFailures], 1);
+    }
+
+    /// Syntax and decoding failures both leave the selected source incomparable.
+    ///
+    /// # Panics
+    /// Panics if an incomplete source becomes an allowance.
+    /// ´test:unit:broken-data-sources-cannot-be-appended´
+    #[test]
+    fn broken_data_sources_cannot_be_appended() {
+        let root = fixture("edges = [\n", "docs/edges.toml", "[{ key = 'edges' }]");
+        let lists = root.path().join(".linter/lists.toml");
+        let before = fs::read(&lists).expect("lists");
+        for input in [b"edges = [\n".as_slice(), &[255]] {
+            fs::write(root.path().join("docs/edges.toml"), input).expect("bad data");
+            let plan = plan(&root);
+            let result = crate::maintain_generated_with_plan(
+                plan.control_write(),
+                crate::MaintenanceMode::Append,
+                &[],
+                &["labels.data-citations".into()],
+            );
+            assert_eq!(fs::read(&lists).expect("lists"), before, "{result:?}");
+            let crate::Control::Completed { bytes, .. } = result else {
+                panic!("{result:?}")
+            };
+            assert!(String::from_utf8_lossy(&bytes).contains("evaluation_failed"));
+        }
     }
 
     /// Two declaration rows acquire the same source twice.
@@ -1258,7 +1276,7 @@ mod tests {
         .expect("malformed TOML");
         let (_, findings) = collect(&plan(&root));
         assert!(findings.iter().any(|finding| matches!(finding,
-            Finding::DataCitationBadValue { value, location, .. } if value.starts_with("malformed TOML source:") && location.line() >= 2)));
+            Finding::SourceParseFailure { message: value, .. } if value.starts_with("malformed TOML source:"))));
     }
 
     /// When a selected TOML file disappears after planning, its finding retains the file read error.
@@ -1275,7 +1293,7 @@ mod tests {
         let (_, findings) = collect(&plan);
         assert!(
             findings.iter().any(|finding| matches!(finding,
-            Finding::DataCitationBadValue { value, .. }
+            Finding::TraversalFailure { message: value, .. }
                 if value.starts_with("unreadable TOML source:") && value.contains("No such file")))
         );
     }

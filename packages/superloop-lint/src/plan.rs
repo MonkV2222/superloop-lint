@@ -2599,7 +2599,7 @@ mod tests {
                 if package == "my_crate" && owner == "PROJECTA"
         ));
         assert_eq!(
-            crate::application::EmittingPolicy::new(Path::new(".")).of(&findings[0]),
+            crate::application::EmittingPolicy::of(&findings[0]),
             Some(crate::subscribe::TEST_MATRICES_POLICY)
         );
     }
@@ -2628,7 +2628,7 @@ mod tests {
                 if directory == "packages/demo/src/tests/Bad.Dir" && owner == "PROJECTA"
         ));
         assert_eq!(
-            crate::application::EmittingPolicy::new(Path::new(".")).of(&findings[0]),
+            crate::application::EmittingPolicy::of(&findings[0]),
             Some(crate::subscribe::TEST_MATRICES_POLICY)
         );
         let partition = super::PartitionPlan {

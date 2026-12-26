@@ -62,6 +62,7 @@ pub fn assemble_with_write_plan(plan: AssemblyWritePlan<'_>, write: bool) -> Ass
                 root,
                 assembly,
                 assembled.text.as_deref(),
+                assembled.dormant,
                 &mut assembly_findings,
             );
             if failed {
@@ -110,10 +111,11 @@ pub(super) fn write_one(
     root: &Path,
     assembly: &Assembly,
     text: Option<&str>,
+    dormant: bool,
     findings: &mut Vec<Finding>,
 ) -> (bool, bool) {
     let Some(text) = text else {
-        return (false, false);
+        return (false, !dormant);
     };
 
     match write_assembly(root, assembly, text) {

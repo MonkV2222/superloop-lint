@@ -109,6 +109,31 @@ pub fn project_with(
     project_from_plan(&writer, names, write)
 }
 
+fn name_skipped_matrices(
+    census_findings: &mut [Finding],
+    incomplete: &std::collections::BTreeSet<PathBuf>,
+) {
+    for folder in incomplete {
+        if let Some(
+            Finding::TraversalFailure { message, .. } | Finding::SourceParseFailure { message, .. },
+        ) = census_findings.iter_mut().find(|finding| {
+            super::failed_sources(std::slice::from_ref(finding)).any(|path| {
+                crate::pattern::BytePath::decode(path)
+                    .ok()
+                    .and_then(|bytes| crate::pattern::native_path(&bytes))
+                    .is_some_and(|source| source.parent() == Some(folder.as_path()))
+            })
+        }) {
+            use std::fmt::Write as _;
+            let _written = write!(
+                message,
+                " (skipping {})",
+                crate::pattern::display_path(&folder.join("README.md"))
+            );
+        }
+    }
+}
+
 pub(super) fn project_from_plan(
     plan: &ProjectionWritePlan<'_>,
     names: Option<&crate::roster::OwnerNames>,
@@ -155,6 +180,7 @@ pub(super) fn project_from_plan(
         cover(&packages, &census)
     };
 
+    let incomplete = super::incomplete_folders(&census_findings);
     let mut findings: Vec<Finding> = workspace_findings
         .into_iter()
         .chain(census_findings)
@@ -177,13 +203,22 @@ pub(super) fn project_from_plan(
     };
     let matrix = {
         let _stage = crate::observation_span!("project.matrix").entered();
-        sweep_matrices(plan, &assets, names, &matrices, write, &mut findings)
+        sweep_matrices(
+            plan,
+            &assets,
+            names,
+            &matrices,
+            &incomplete,
+            write,
+            &mut findings,
+        )
     };
     let constant = {
         let _stage = crate::observation_span!("project.constant").entered();
         sweep_constants(plan, &pins, write, &mut findings)
     };
 
+    name_skipped_matrices(&mut findings, &incomplete);
     findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 
     let reported: Vec<ReportedFinding> = findings.into_iter().map(ReportedFinding::from).collect();
@@ -215,7 +250,20 @@ pub(super) fn sweep_constants(
         take_planned_constant_census(root, plan.profiles().constant_sources());
     let (analysis, covered, constant_findings) = analyze_constants(&census, subscription);
 
-    findings.extend(census_findings);
+    let incomplete =
+        super::incomplete_packages(plan.profiles().constant_sources(), &census_findings);
+    let unknown: std::collections::BTreeSet<_> = plan
+        .profiles()
+        .constant_sources()
+        .iter()
+        .filter(|source| incomplete.contains(source.package()))
+        .map(crate::plan::ProfileSource::path)
+        .collect();
+    for failure in census_findings {
+        if !findings.contains(&failure) {
+            findings.push(failure);
+        }
+    }
 
     let governed: Vec<&CoveredConstant> = covered
         .iter()
@@ -243,6 +291,11 @@ pub(super) fn sweep_constants(
     let mut by_source: BTreeMap<PathBuf, Vec<&CoveredConstant>> = BTreeMap::new();
 
     for constant in governed {
+        if constant.program() == crate::constant::Program::Impls
+            && unknown.contains(constant.path())
+        {
+            continue;
+        }
         by_source
             .entry(constant.path().to_path_buf())
             .or_default()
@@ -371,13 +424,17 @@ pub(super) fn sweep_matrices(
     assets: &[CoveredAsset],
     names: Option<&OwnerNames>,
     subscription: &Subscription<'_>,
+    incomplete: &std::collections::BTreeSet<PathBuf>,
     write: bool,
     findings: &mut Vec<Finding>,
 ) -> ProjectionOutcome {
     let root = plan.root();
     let mut outcome = ProjectionOutcome::default();
-    let (found, walk_findings) = planned_folders(plan.profiles().sources(), names, subscription);
+    let (mut found, walk_findings) =
+        planned_folders(plan.profiles().sources(), names, subscription);
     findings.extend(walk_findings);
+
+    found.retain(|folder| !incomplete.contains(folder.directory()));
 
     if !write {
         let (analysis, verification) = verify_planned_matrices(root, &found, assets);
@@ -392,7 +449,6 @@ pub(super) fn sweep_matrices(
     }
 
     let by_folder = assets_by_folder(assets);
-
     for folder in &found {
         outcome.considered += 1;
         write_one_matrix(root, folder, &by_folder, &mut outcome, findings);
@@ -411,7 +467,22 @@ pub(super) fn write_one_matrix(
     let readme = folder.readme();
     let existing = {
         let _stage = crate::observation_span!("project.matrix.read").entered();
-        read_destination(&root.join(&readme)).ok()
+        let path = root.join(&readme);
+        match read_destination(&path) {
+            Ok(text) => Some(text),
+            Err(error) if crate::observation::destination::absent(&path, &error) => None,
+            Err(error) => {
+                findings.push(Finding::TraversalFailure {
+                    path: crate::pattern::display_path(&readme),
+                    message: if error.kind() == std::io::ErrorKind::NotFound && path.is_symlink() {
+                        format!("README link target is missing ({error})")
+                    } else {
+                        error.to_string()
+                    },
+                });
+                return;
+            }
+        }
     };
     let owned: Vec<&CoveredAsset> = by_folder
         .get(folder.directory())

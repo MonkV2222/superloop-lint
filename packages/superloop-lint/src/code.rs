@@ -613,7 +613,7 @@ fn scan_python_citations_with(
         Ok(Some(scan)) => scan,
         Ok(None) => return (citations, findings),
         Err(error) => {
-            crate::output_policy::observe_python_reader_failure(path, &error);
+            crate::output_policy::observe_python_reader_failure("citation", path, &error);
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(path),
                 message: error,
@@ -1056,7 +1056,11 @@ mod tests {
     /// ´test:unit:library-reader-failure-does-not-poison-later-publication´
     #[test]
     fn library_reader_failure_does_not_poison_later_publication() {
-        observe_python_reader_failure(Path::new("ci/test_sample.py"), "fixture failure");
+        observe_python_reader_failure(
+            "citation",
+            Path::new("ci/test_sample.py"),
+            "fixture failure",
+        );
         assert!(require_consistent_runtime().is_ok());
     }
 

@@ -62,7 +62,6 @@ pub fn burn_with_write_plan(plan: BurnWritePlan<'_>, write: bool) -> BurnReport 
                 plan.control().topology().partition().attribution(),
             )
         };
-        findings.extend(census_findings);
 
         let mut judgment = {
             let _stage = crate::observation_span!("burn.verify").entered();
@@ -79,6 +78,8 @@ pub fn burn_with_write_plan(plan: BurnWritePlan<'_>, write: bool) -> BurnReport 
             judgment.retain(|finding| matches!(finding, Finding::BurnListGrowth { .. }));
         }
 
+        judgment.retain(|finding| crate::burn::observed_path(finding, &census_findings));
+        findings.extend(census_findings);
         findings.append(&mut judgment);
 
         families.push(reported_burn_family(list, &taken, run.declared()));

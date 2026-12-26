@@ -77,7 +77,7 @@ static RUNTIME_OBSERVATIONS: Mutex<RuntimeObservations> = Mutex::new(RuntimeObse
 });
 
 /// Retain a citation reader failure until publication checks have run.
-pub(crate) fn observe_python_reader_failure(path: &std::path::Path, error: &str) {
+pub(crate) fn observe_python_reader_failure(stage: &str, path: &std::path::Path, error: &str) {
     if BUILD_IDENTITY.get().is_none() {
         return;
     }
@@ -89,7 +89,7 @@ pub(crate) fn observe_python_reader_failure(path: &std::path::Path, error: &str)
             error.to_owned()
         } else {
             format!(
-                "Python citation reader failed for {}: {error}; check that python3 on PATH runs the reader for that file, then rerun (see sec:indexlinter:python-test-reading)",
+                "Python {stage} reader failed for {}: {error}; check that python3 on PATH runs the reader for that file, then rerun (see sec:indexlinter:python-test-reading)",
                 crate::pattern::display_path(path)
             )
         }

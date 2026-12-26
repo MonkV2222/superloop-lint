@@ -144,6 +144,7 @@
 //! | [`a_citation_locates_its_source_by_its_native_path`] | reference | A citation carries its source's native relative path into its location, so its reversible display escapes each byte once and its byte path still names the tracked source. |
 //! | [`reports_a_governed_source_whose_kind_the_catalog_has_not_learned`] | reference | A governed source whose kind the total carrier catalog has not learned is reported rather than skipped, because the reach the owner ruled cannot be met by a program that declines to ask whether a new syntax has comments. The finding names the source and its owner, and it is the only thing an unlearned kind produces: no citation is invented out of bytes no reader was willing to lex. |
 //! | [`judges_every_occurrence_beyond_the_declared_maximum`] | reference | The declared maximum is a ceiling and the verdict is what stands beyond it. A source at its maximum is tolerated debt and raises nothing; a source above it raises exactly the excess, in the order the occurrences stand; and a source no row declares raises every one of them. Shrink is not judged here, because a source that has repaired a citation is making the progress the count codec exists to record. |
+//! | [`reference_read_failure_preserves_evidence`] |  | A failed read is distinct from an empty set of violations. |
 //!
 //! The index is a generated projection and stands empty until the projection
 //! writer fills it.
@@ -1142,51 +1143,71 @@ const fn path_values(_source: &BytePath, _text: &str) -> Vec<PathValueRegion> {
 ///
 /// This is the recognizer census over the resolved regions and nothing beside
 /// it: the router asks the total carrier catalog for a reader, asks that reader
-/// for its regions, and hands the citation-bearing roles to one recognizer. A
-/// source whose bytes are not text carries no region any reader would return, and
-/// a catalogued opaque kind returns none by classification, so both contribute
-/// nothing without a rule of their own.
+/// for its regions, and hands the citation-bearing roles to one recognizer.
+/// Ask the catalog first. Opaque carriers need no text and uncatalogued ones
+/// retain their own finding. A selected text reader reports decoding failures.
 #[must_use]
-pub fn census<'a>(root: &Path, lexicon: &Lexicon, governed: &'a [Governed]) -> Vec<Censused<'a>> {
+pub fn census<'a>(
+    root: &Path,
+    lexicon: &Lexicon,
+    governed: &'a [Governed],
+    errors: &mut Vec<Finding>,
+) -> Vec<Censused<'a>> {
     governed
         .iter()
-        .map(|entry| {
+        .filter_map(|entry| {
             let Some(native) = crate::pattern::native_path(&entry.path) else {
-                return Censused {
+                return Some(Censused {
                     path: &entry.path,
                     owner: &entry.owner,
                     citations: Vec::new(),
                     uncatalogued: false,
-                };
+                });
             };
 
-            let text = std::fs::read_to_string(root.join(&native)).unwrap_or_default();
-
-            match classify_carrier(
-                &entry.path,
-                &text,
-                lexicon,
-                &path_values(&entry.path, &text),
-            ) {
-                CarrierClassification::Catalogued(found) => Censused {
-                    path: &entry.path,
-                    owner: &entry.owner,
-                    citations: found
-                        .into_iter()
-                        .map(|candidate| Citation {
-                            location: Location::new(native.clone(), &text, candidate.offset()),
-                            candidate,
-                        })
-                        .collect(),
-                    uncatalogued: false,
-                },
-                CarrierClassification::Uncatalogued => Censused {
-                    path: &entry.path,
-                    owner: &entry.owner,
-                    citations: Vec::new(),
-                    uncatalogued: true,
-                },
+            let reader = catalogued(&entry.path);
+            if reader.is_some_and(|kind| !matches!(kind, crate::commentary::Reader::Opaque))
+                && crate::burn::regular(root, &native, errors)
+            {
+                let text = crate::burn::read(root, &native, errors)?;
+                return Some(
+                    match classify_carrier(
+                        &entry.path,
+                        &text,
+                        lexicon,
+                        &path_values(&entry.path, &text),
+                    ) {
+                        CarrierClassification::Catalogued(found) => Censused {
+                            path: &entry.path,
+                            owner: &entry.owner,
+                            citations: found
+                                .into_iter()
+                                .map(|candidate| Citation {
+                                    location: Location::new(
+                                        native.clone(),
+                                        &text,
+                                        candidate.offset(),
+                                    ),
+                                    candidate,
+                                })
+                                .collect(),
+                            uncatalogued: false,
+                        },
+                        CarrierClassification::Uncatalogued => Censused {
+                            path: &entry.path,
+                            owner: &entry.owner,
+                            citations: Vec::new(),
+                            uncatalogued: true,
+                        },
+                    },
+                );
             }
+            Some(Censused {
+                path: &entry.path,
+                owner: &entry.owner,
+                citations: Vec::new(),
+                uncatalogued: reader.is_none(),
+            })
         })
         .collect()
 }
@@ -2386,7 +2407,7 @@ mod tests {
         ]);
 
         let governed = govern(&parameters, &attributed);
-        let censused = census(root.path(), &lexicon, &governed);
+        let censused = census(root.path(), &lexicon, &governed, &mut Vec::new());
 
         let rows: Vec<(&str, String, usize)> = censused
             .iter()
@@ -2454,7 +2475,7 @@ mod tests {
             owner: String::from("ORCHARD"),
         }];
 
-        let censused = census(root.path(), &lexicon, &governed);
+        let censused = census(root.path(), &lexicon, &governed, &mut Vec::new());
         assert_eq!(censused.len(), 1);
         let [citation] = censused[0].citations.as_slice() else {
             panic!("one citation from the source");
@@ -2509,7 +2530,7 @@ mod tests {
         ]);
 
         let governed = govern(&parameters, &attributed);
-        let censused = census(root.path(), &lexicon, &governed);
+        let censused = census(root.path(), &lexicon, &governed, &mut Vec::new());
         let reported = carriers(&censused);
 
         assert_eq!(
@@ -2570,7 +2591,7 @@ mod tests {
         ]);
 
         let governed = govern(&parameters, &attributed);
-        let censused = census(root.path(), &lexicon, &governed);
+        let censused = census(root.path(), &lexicon, &governed, &mut Vec::new());
 
         let notes = source("orchard/notes.md");
         let basket = source("orchard/plum/basket.md");
@@ -2640,5 +2661,34 @@ mod tests {
             1,
             "shrink raises nothing here; only the undeclared source's citation stands"
         );
+    }
+    /// A failed read is distinct from an empty set of violations.
+    ///
+    /// # Panics
+    /// Panics if the fixture cannot be prepared or the read failure disappears.
+    /// ´test:unit:reference-read-failure-preserves-evidence´
+    #[test]
+    fn reference_read_failure_preserves_evidence() {
+        let root = orchard_tree(&[
+            ("docs/read me.md", "See docs/target.md here.\n"),
+            ("docs/target.md", "Target.\n"),
+        ]);
+        initialise_and_track(root.path());
+        let paths = [source("docs/read%20me.md"), source("docs/target.md")];
+        let lexicon = Lexicon::from_tracked(&paths);
+        let governed = [Governed {
+            path: paths[0].clone(),
+            owner: String::from("ORCHARD"),
+        }];
+        let mut errors = Vec::new();
+        let observe = |errors: &mut Vec<_>| census(root.path(), &lexicon, &governed, errors);
+        assert_eq!(observe(&mut errors)[0].citations.len(), 1);
+        let file = root.path().join("docs/read me.md");
+        std::fs::write(&file, [255]).expect("invalid text");
+        assert_eq!(observe(&mut errors).len(), 0);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].to_string().contains("read%20me.md"));
+        std::fs::write(file, "See docs/target.md here.\n").expect("retry");
+        assert_eq!(observe(&mut errors)[0].citations.len(), 1);
     }
 }

@@ -24,6 +24,12 @@
 //! | [`failed_python_citation_read_refuses_publication`] |  | A Python citation read that fails after the readiness probe prevents a success stamp. |
 //! | [`non_utf8_python_file_has_a_finding`] |  | A non-UTF-8 Python file yields its ordinary file finding and exit 3. |
 //! | [`burn_keeps_allowances_after_python_reader_failure`] |  | Burn keeps an affected allowance list when the reader fails after its probe. |
+//! | [`failed_prose_read_preserves_the_list`] |  | Invalid prose cannot remove the accepted count or the reason beside it. |
+//! | [`a_read_error_cannot_inherit_a_citation_allowance`] |  | The same citation keeps its allowance beside a failed path read. |
+//! | [`a_path_reader_failure_is_local_to_the_partition`] |  | A partition compares its own files when another partition loses a source. |
+//! | [`a_missing_reference_source_skips_comparison`] |  | A carrier lost after selection skips the pair and names the cause once. |
+//! | [`foreign_definition_failure_blocks_append`] |  | A malformed dependency cannot create an allowance in the citing partition. |
+//! | [`selected_census_failure_preserves_inventory`] |  | A transient selected census failure cannot erase a recorded inventory discrepancy. |
 //! | [`python_runtime_is_evidence_beside_stable_build_identity`] | identity | Build reports retain the reader process's runtime and change only that member when the same reader protocol reports another implementation version. |
 //! | [`mixed_python_readers_refuse_before_publication`] | identity | An invocation observing different Python readers refuses rather than publishing a verdict that attributes both readings to one interpreter. |
 //! | [`unusable_python_readers_refuse_before_publication`] | identity | A reader missing a required capability or answering outside the protocol refuses before either build artifact is published. |
@@ -132,6 +138,22 @@
 //! | [`characterizes_informational_bytes`] | harness | Each informational command refuses before dispatch over this deliberately undeclared fixture. |
 //! | [`characterizes_burn_bytes`] | harness | The burn report fixes its census rows and every surrounding report byte. |
 //! | [`characterizes_control_bytes`] | harness | The control response file and stdout are one frozen byte sequence. |
+//! | [`an_unreadable_readme_preserves_authored_bytes`] |  | A malformed byte outside a matrix leaves both prose and generated rows intact. |
+//! | [`a_dangling_readme_cannot_bootstrap`] |  | A dangling folder link cannot authorize the creation of a different file. |
+//! | [`python_repairs_need_a_complete_owner_census`] |  | A failed owner census cannot certify a unique Python name. |
+//! | [`a_matrix_needs_each_source_in_its_folder`] |  | A failed source census cannot turn a populated matrix into an empty one. |
+//! | [`a_complete_file_keeps_its_growth_verdict`] |  | Growth remains visible when another selected source fails. |
+//! | [`a_stale_allowance_is_independent_of_a_path_read`] |  | A stale allowance remains comparable after a separate carrier read fails. |
+//! | [`a_carrier_kind_precedes_a_file_read`] |  | A binary carrier stays opaque and an absent text path has no carrier error. |
+//! | [`a_policy_read_does_not_guard_a_projection`] |  | A path reader cannot refuse an independent matrix. |
+//! | [`a_workspace_error_holds_python_edits`] |  | A missing member cannot certify a unique Python name. |
+//! | [`a_dangling_parts_directory_is_active`] |  | A declared directory with a broken link cannot go dormant. |
+//! | [`a_malformed_row_blocks_publication`] |  | A malformed manifest row cannot shorten the publication. |
+//! | [`pins_wait_for_the_package_implementations`] |  | A broken implementation file cannot erase the trait pins. |
+//! | [`a_skipped_matrix_has_no_stale_verdict`] |  | A partial census permits no stale matrix verdict. |
+//! | [`a_failed_python_census_keeps_the_folder_rows`] |  | An unreadable Python sibling leaves the mixed matrix intact. |
+//! | [`an_unreadable_publication_is_not_absent`] |  | A failed publication comparison preserves the existing publication. |
+//! | [`assembly_requires_a_readable_directory_inventory`] |  | Dangling Markdown links leave both the part inventory and the target unresolved. |
 //! | [`characterizes_projection_bytes`] | harness | Projection fixes the report and every file the writer owns. |
 //! | [`the_project_command_reports_elapsed_micros`] | cli | The project command reports its wall time in the result object, matching the judging commands that decide a corpus verdict. |
 //! | [`characterizes_assembly_bytes`] | harness | Assembly fixes both its report and the generated publication. |
@@ -521,6 +543,336 @@ fn runtime_command(root: &Path, reader: &Path, version: &str) -> Command {
         .args(["check", "--root"])
         .arg(root);
     command
+}
+
+/// Invalid prose cannot remove the accepted count or the reason beside it.
+///
+/// # Panics
+/// Panics if the fixture fails or maintenance publishes a partial comparison.
+/// ´test:integration:failed-prose-read-preserves-the-list´
+#[test]
+fn failed_prose_read_preserves_the_list() {
+    let root = tempfile::tempdir().expect("corpus");
+    declare(
+        root.path(),
+        "root_owner = \"PROJECTA\"\nowners = [\"PROJECTA\", \"EXAMPLE\"]\npartitions = [{ name = \"notes\", owner = \"EXAMPLE\", pattern = '%s\"docs/\" *PATHCHAR' }, { name = \"rest\", owner = \"PROJECTA\", pattern = '(\".\" / \"a\" / \"t\" / \"p\" / \"C\" / \"s\") *PATHCHAR'  }]\nmay_cite = []\n",
+        "environments = []\n",
+        "policies = [{ owner = \"EXAMPLE\", policy = \"legacy.section-references\" }, { owner = \"EXAMPLE\", policy = \"labels.mints-well-formed\" }]\n",
+        "[EXAMPLE.\"legacy.section-references\"]\npath_counts = []\n[EXAMPLE.\"labels.mints-well-formed\"]\nallowances = []\n",
+    );
+    write(
+        root.path(),
+        ".linter/policy-legacy-section-references.toml",
+        "namespace = \"class.linter.policy.legacy.section-references\"\nversion = [1, 0, 0]\n\n[owners.EXAMPLE]\nprose = '%s\"docs/note.md\"'\n",
+    );
+    write(root.path(), "docs/note.md", "See § 12.3 for details.\n");
+    track(root.path());
+    let lists = root.path().join(".linter/lists.toml");
+    let run = |mode: &str| {
+        Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .args([
+                "burn",
+                mode,
+                "--owner",
+                "EXAMPLE",
+                "--policy",
+                "legacy.section-references",
+                "--root",
+            ])
+            .arg(root.path())
+            .output()
+            .expect("write")
+    };
+    let baseline = run("--append");
+    let recorded = fs::read_to_string(&lists).expect("rows");
+    fs::write(
+        &lists,
+        recorded.replace("maximum = 1", "maximum = 1, kept = \"printed manual\""),
+    )
+    .expect("retain reason");
+    assert!(
+        fs::read_to_string(&lists)
+            .expect("rows")
+            .contains("printed manual")
+    );
+    let before = fs::read(&lists).expect("lists");
+    assert!(
+        String::from_utf8_lossy(&before).contains("docs/note.md"),
+        "{baseline:?}"
+    );
+    let clean = run("--write");
+    assert_eq!(clean.status.code(), Some(0), "{clean:?}");
+    assert_eq!(fs::read(&lists).expect("baseline"), before);
+    fs::write(root.path().join("docs/note.md"), [255]).expect("invalid prose");
+    let failed = run("--write");
+    assert_eq!(fs::read(&lists).expect("preserved"), before, "{failed:?}");
+    assert_eq!(failed.status.code(), Some(3), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("docs/note.md"));
+    write(root.path(), "docs/note.md", "See § 12.3 for details.\n");
+    assert_eq!(run("--write").status.code(), Some(0));
+}
+
+fn comparison_fixture() -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("corpus");
+    declare(
+        root.path(),
+        "root_owner = \"PROJECTA\"\nowners = [\"PROJECTA\", \"EXAMPLE\"]\npartitions = [{ name = \"notes\", owner = \"EXAMPLE\", pattern = '(\"note.toml\" / \"README.md\")' }, { name = \"rest\", owner = \"PROJECTA\", pattern = '(\".\" / \"a\" / \"t\" / \"p\" / \"C\" / \"s\") *PATHCHAR' }]\nmay_cite = []\n",
+        "environments = []\n",
+        "policies = [{ owner = \"PROJECTA\", policy = \"references.file-paths-absent\" }, { owner = \"EXAMPLE\", policy = \"references.file-paths-absent\" }, { owner = \"EXAMPLE\", policy = \"labels.mints-well-formed\" }, { owner = \"EXAMPLE\", policy = \"labels.mints-unique\" }, { owner = \"EXAMPLE\", policy = \"labels.citations-local-resolve\" }]\n",
+        "[PROJECTA.\"references.file-paths-absent\"]\npath_counts = []\n[EXAMPLE.\"references.file-paths-absent\"]\npath_counts = []\n[EXAMPLE.\"labels.mints-well-formed\"]\nallowances = []\n[EXAMPLE.\"labels.mints-unique\"]\nallowances = []\n[EXAMPLE.\"labels.citations-local-resolve\"]\nallowances = []\n",
+    );
+    write(
+        root.path(),
+        ".linter/policy-references.toml",
+        "namespace = \"class.linter.policy.references.path-linking\"\nversion = [1, 0, 0]\n\n[owners.EXAMPLE.path-references]\nexclude = []\n[owners.PROJECTA.path-references]\nexclude = []\n",
+    );
+    write(root.path(), "note.toml", "# See tests/test_one.py\n");
+    write(root.path(), "tests/test_one.py", "pass\n");
+    write(root.path(), "README.md", "See (`sec:fixture:missing`).\n");
+    track(root.path());
+    root
+}
+
+fn maintain_pair(root: &Path, mode: &str, owner: &str, policy: &str) -> serde_json::Value {
+    let (_, report) = run(&["burn", mode, "--owner", owner, "--policy", policy], root);
+    report
+}
+
+/// The same citation keeps its allowance beside a failed path read.
+///
+/// # Panics
+/// Panics if the fixture fails or tolerance shifts to a different finding.
+/// ´test:integration:a-read-error-cannot-inherit-a-citation-allowance´
+#[test]
+fn a_read_error_cannot_inherit_a_citation_allowance() {
+    let root = comparison_fixture();
+    let policy = "labels.citations-local-resolve";
+    let recorded = maintain_pair(root.path(), "--append", "EXAMPLE", policy);
+    let lists = root.path().join(".linter/lists.toml");
+    assert!(
+        fs::read_to_string(&lists)
+            .expect("lists")
+            .contains("unresolved_citation"),
+        "{recorded}"
+    );
+    fs::write(root.path().join("note.toml"), [255]).expect("invalid text");
+    let (_, report) = run(&["check"], root.path());
+    let findings = report["findings"].as_array().expect("report");
+    let counts = &report["configuration"];
+    let attributed: u64 = counts["activations"]
+        .as_array()
+        .expect("activations")
+        .iter()
+        .map(|pair| pair["findings"].as_u64().expect("count"))
+        .sum();
+    assert_eq!(
+        attributed
+            + counts["unattributed_findings"]
+                .as_u64()
+                .expect("unattributed"),
+        findings.len() as u64,
+        "{report}"
+    );
+    let accepted = |code: &str| {
+        findings
+            .iter()
+            .find(|row| row["code"] == code)
+            .expect("finding")["tolerated"]
+            == true
+    };
+    assert!(!accepted("traversal_failure"), "{report}");
+    assert!(accepted("unresolved_citation"), "{report}");
+    write(root.path(), "README.md", "Resolved.\n");
+    let lowered = maintain_pair(root.path(), "--write", "EXAMPLE", policy);
+    assert_eq!(lowered["targets"][0]["coverage"], "complete", "{lowered}");
+}
+
+/// A partition compares its own files when another partition loses a source.
+///
+/// # Panics
+/// Panics if a foreign failure blocks the second partition.
+/// ´test:integration:a-path-reader-failure-is-local-to-the-partition´
+#[test]
+fn a_path_reader_failure_is_local_to_the_partition() {
+    let root = comparison_fixture();
+    fs::write(root.path().join("note.toml"), [255]).expect("invalid text");
+    let report = maintain_pair(
+        root.path(),
+        "--audit",
+        "PROJECTA",
+        "references.file-paths-absent",
+    );
+    assert_eq!(report["targets"][0]["coverage"], "complete", "{report}");
+}
+
+/// A carrier lost after selection skips the pair and names the cause once.
+///
+/// # Panics
+/// Panics if the fixture fails or a file error is treated as clean.
+/// ´test:integration:a-missing-reference-source-skips-comparison´
+#[test]
+fn a_missing_reference_source_skips_comparison() {
+    use superloop_lint::{Control, ExecutionPlan, MaintenanceMode, maintain_generated_with_plan};
+    let root = tempfile::tempdir().expect("corpus");
+    declare(
+        root.path(),
+        "root_owner = \"PROJECTA\"\nowners = [\"PROJECTA\", \"EXAMPLE\"]\npartitions = [{ name = \"notes\", owner = \"EXAMPLE\", pattern = '(\"note.toml\" / \"README.md\")' }, { name = \"rest\", owner = \"PROJECTA\", pattern = '(\".\" / \"a\" / \"t\" / \"p\" / \"C\" / \"s\") *PATHCHAR' }]\nmay_cite = []\n",
+        "environments = []\n",
+        "policies = [{ owner = \"EXAMPLE\", policy = \"references.file-paths-absent\" }, { owner = \"EXAMPLE\", policy = \"labels.mints-well-formed\" }]\n",
+        "[EXAMPLE.\"references.file-paths-absent\"]\npath_counts = []\n[EXAMPLE.\"labels.mints-well-formed\"]\nallowances = []\n",
+    );
+    write(
+        root.path(),
+        ".linter/policy-references.toml",
+        "namespace = \"class.linter.policy.references.path-linking\"\nversion = [1, 0, 0]\n\n[owners.EXAMPLE.path-references]\nexclude = []\n",
+    );
+    write(root.path(), "note.toml", "# See tests/test_one.py\n");
+    write(root.path(), "tests/test_one.py", "pass\n");
+    track(root.path());
+    let lists = root.path().join(".linter/lists.toml");
+    let _baseline = maintain_pair(
+        root.path(),
+        "--append",
+        "EXAMPLE",
+        "references.file-paths-absent",
+    );
+    assert!(
+        fs::read_to_string(&lists)
+            .expect("rows")
+            .contains("note.toml")
+    );
+    let before = fs::read(&lists).expect("lists");
+    let plan = ExecutionPlan::compile(root.path(), configuration(root.path())).expect("plan");
+    fs::write(root.path().join("note.toml"), [255]).expect("interrupt read");
+    let check = superloop_lint::check_with_plan(&plan);
+    assert_eq!(
+        check
+            .findings
+            .iter()
+            .filter(|item| item.message.contains("note.toml")
+                && item.finding.code() == "traversal_failure")
+            .count(),
+        1
+    );
+    let result = maintain_generated_with_plan(
+        plan.control_write(),
+        MaintenanceMode::Write,
+        &["EXAMPLE".into()],
+        &["references.file-paths-absent".into()],
+    );
+    let Control::Completed { bytes, failures } = result else {
+        panic!("{result:?}")
+    };
+    assert!(failures > 0);
+    let response: serde_json::Value = serde_json::from_slice(&bytes).expect("result");
+    assert_eq!(
+        response["targets"][0]["coverage"], "evaluation_failed",
+        "{response}"
+    );
+    assert_eq!(
+        response["targets"][0]["reasons"]
+            .as_array()
+            .expect("reasons")
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(lists).expect("lists"), before);
+}
+
+/// A malformed dependency cannot create an allowance in the citing partition.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete graph changes the list.
+/// ´test:integration:foreign-definition-failure-blocks-append´
+#[test]
+fn foreign_definition_failure_blocks_append() {
+    let root = tempfile::tempdir().expect("corpus");
+    let policy = "labels.citations-imported-resolve";
+    declare(
+        root.path(),
+        "root_owner = \"PROJECTA\"\nowners = [\"PROJECTA\", \"DEMO\"]\npartitions = [{ name = \"author\", owner = \"DEMO\", pattern = '\"README.md\"' }, { name = \"rest\", owner = \"PROJECTA\", pattern = '(\"d\" / \".\" / \"a\" / \"t\" / \"p\" / \"C\" / \"s\") *PATHCHAR'  }]\nmay_cite = [{ owner = \"DEMO\", target = \"PROJECTA\" }]\n",
+        FIXTURE_ENVIRONMENTS,
+        "policies = [{ owner = \"PROJECTA\", policy = \"labels.mints-well-formed\" }, { owner = \"PROJECTA\", policy = \"labels.mints-unique\" }, { owner = \"DEMO\", policy = \"labels.mints-well-formed\" }, { owner = \"DEMO\", policy = \"labels.citations-import-form\" }, { owner = \"DEMO\", policy = \"labels.citations-imported-resolve\" }]\n",
+        "[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n[PROJECTA.\"labels.mints-unique\"]\nallowances = []\n[DEMO.\"labels.mints-well-formed\"]\nallowances = []\n[DEMO.\"labels.citations-import-form\"]\nallowances = []\n[DEMO.\"labels.citations-imported-resolve\"]\nallowances = []\n",
+    );
+    write(
+        root.path(),
+        "README.md",
+        "See (`[PROJECTA-sec:fixture:one]`).\n",
+    );
+    write(root.path(), "docs/one.md", "## One · `sec:fixture:one`\n");
+    track(root.path());
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .args([
+                "burn", "--append", "--owner", "DEMO", "--policy", policy, "--root",
+            ])
+            .arg(root.path())
+            .output()
+            .expect("append")
+    };
+    let lists = root.path().join(".linter/lists.toml");
+    let before = fs::read(&lists).expect("lists");
+    let clean = run();
+    assert_eq!(clean.status.code(), Some(0), "{clean:?}");
+    write(
+        root.path(),
+        "docs/one.md",
+        "## One · `sec:fixture:one` and `\n",
+    );
+    let failed = run();
+    assert_eq!(failed.status.code(), Some(3), "{failed:?}");
+    assert_eq!(fs::read(lists).expect("lists"), before, "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("evaluation_failed"));
+}
+
+/// A transient selected census failure cannot erase a recorded inventory discrepancy.
+///
+/// # Panics
+/// Panics if maintenance loses evidence or the fixture cannot be prepared.
+/// ´test:integration:selected-census-failure-preserves-inventory´
+#[test]
+fn selected_census_failure_preserves_inventory() {
+    let root = python_fixture();
+    let reader = runtime_reader();
+    let lists = root.path().join(".linter/lists.toml");
+    let run = |mode: &str, fail: &str| {
+        reader_command(reader.path())
+            .env("FIXTURE_PYTHON_VERSION", "9.8.7-final0")
+            .env("FIXTURE_PYTHON_FAIL_ONLY_AT", fail)
+            .env(
+                "FIXTURE_PYTHON_COUNTER",
+                reader.path().join(mode).with_extension(fail),
+            )
+            .args([
+                "burn",
+                mode,
+                "--owner",
+                "PROJECTA",
+                "--policy",
+                "profile.tests-conform",
+                "--root",
+            ])
+            .arg(root.path())
+            .output()
+            .expect("maintenance")
+    };
+    write(
+        root.path(),
+        "ci/test_docstring_carrier.py",
+        "def test_one():\n    \"\"\"One.\n\n    ´test:integration:wrong´\n    \"\"\"\n    assert True\n",
+    );
+    let baseline = run("--append", "99");
+    let before = fs::read(&lists).expect("baseline");
+    assert!(
+        String::from_utf8_lossy(&before).contains("wrong"),
+        "{baseline:?}"
+    );
+    let failed = run("--write", "3");
+    assert_eq!(fs::read(&lists).expect("preserved"), before, "{failed:?}");
+    assert_eq!(failed.status.code(), Some(3), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("fixture second read failed"));
+    assert_eq!(run("--write", "100").status.code(), Some(0));
 }
 
 /// Build reports retain the reader process's runtime and change only that
@@ -7005,6 +7357,426 @@ fn characterizes_control_bytes() {
     );
     let repeated = observable(root.path(), &["burn", "--audit"]);
     assert_eq!(repeated.stdout, output.stdout);
+}
+
+/// A malformed byte outside a matrix leaves both prose and generated rows intact.
+///
+/// # Panics
+/// Panics if the fixture fails or the command replaces authored bytes.
+/// ´test:integration:an-unreadable-readme-preserves-authored-bytes´
+#[test]
+fn an_unreadable_readme_preserves_authored_bytes() {
+    let root = characterization_projection_fixture();
+    let relative = "packages/demo/src/tests/README.md";
+    let path = root.path().join(relative);
+    let sibling = root.path().join("packages/demo/src/maths/README.md");
+    let (status, initial) = run(&["project", "--write"], root.path());
+    assert_eq!(status, Some(0), "{initial}");
+    let mut bytes = b"# Notes\n\nBefore.\n\n".to_vec();
+    bytes.extend(fs::read(&path).expect("matrix"));
+    bytes.extend_from_slice(b"\n## After\n\nUser text.\xff\n");
+    fs::write(&path, &bytes).expect("annotate");
+    fs::remove_file(&sibling).expect("remove independent matrix");
+    let (status, report) = run(&["project", "--write"], root.path());
+    assert_eq!(fs::read(&path).expect("original"), bytes);
+    assert_eq!(status, Some(3), "{report}");
+    assert!(sibling.is_file());
+    assert_eq!(report["matrix"]["bootstrapped"], 1, "{report}");
+    for command in ["check", "project"] {
+        let (status, report) = run(&[command], root.path());
+        assert_eq!(status, Some(3), "{report}");
+        assert!(
+            report["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .any(|finding| finding["code"] == "traversal_failure"
+                    && finding["path"] == relative
+                    && finding["reason"]
+                        .as_str()
+                        .is_some_and(|reason| !reason.is_empty())),
+            "{report}"
+        );
+    }
+}
+
+/// A dangling folder link cannot authorize the creation of a different file.
+///
+/// # Panics
+/// Panics if the fixture fails or the link creates its missing referent.
+/// ´test:integration:a-dangling-readme-cannot-bootstrap´
+#[cfg(unix)]
+#[test]
+fn a_dangling_readme_cannot_bootstrap() {
+    let root = characterization_projection_fixture();
+    let path = root.path().join("packages/demo/src/tests/README.md");
+    let missing = root.path().join("unrelated.md");
+    std::os::unix::fs::symlink(&missing, &path).expect("dangling readme");
+    let (status, report) = run(&["project", "--write"], root.path());
+    assert!(!missing.exists(), "{report}");
+    assert_eq!(status, Some(3), "{report}");
+    assert!(path.is_symlink());
+}
+
+/// A failed owner census cannot certify a unique Python name.
+///
+/// # Panics
+/// Panics if the fixture fails or a sibling receives an unverified edit.
+/// ´test:integration:python-repairs-need-a-complete-owner-census´
+#[test]
+fn python_repairs_need_a_complete_owner_census() {
+    let root = carrier_fixture();
+    let source = "def test_sibling():\n    pass\n";
+    let readable = "ci/test_readable.py";
+    let failed = root.path().join("ci/test_unknown.py");
+    write(root.path(), readable, source);
+    write(root.path(), "ci/test_unknown.py", source);
+    track(root.path());
+    fs::write(&failed, [255]).expect("interrupt read");
+    let repair = || {
+        Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .args([
+                "fix",
+                "--profile",
+                "test",
+                "--write",
+                "--allow-dirty",
+                "--root",
+            ])
+            .arg(root.path())
+            .output()
+            .expect("fix")
+    };
+    let output = repair();
+    assert_eq!(
+        fs::read(root.path().join(readable)).expect("sibling"),
+        source.as_bytes(),
+        "{output:?}"
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    fs::write(failed, "def test_another():\n    pass\n").expect("restore");
+    let retry = repair();
+    assert_ne!(
+        fs::read(root.path().join(readable)).expect("retry"),
+        source.as_bytes(),
+        "{retry:?}"
+    );
+}
+
+/// A failed source census cannot turn a populated matrix into an empty one.
+///
+/// # Panics
+/// Panics if the fixture fails or the comparison loses rows.
+/// ´test:integration:a-matrix-needs-each-source-in-its-folder´
+#[test]
+fn a_matrix_needs_each_source_in_its_folder() {
+    let root = characterization_projection_fixture();
+    let folder = root.path().join("packages/demo/src/tests");
+    let readme = folder.join("README.md");
+    let (status, report) = run(&["project", "--write"], root.path());
+    assert_eq!(status, Some(0), "{report}");
+    let held = fs::read(&readme).expect("full matrix");
+    fs::write(folder.join("resonance.rs"), [255]).expect("interrupt census");
+    let (status, report) = run(&["project", "--write"], root.path());
+    assert_eq!(status, Some(3), "{report}");
+    assert_eq!(fs::read(&readme).expect("matrix"), held);
+}
+
+/// Growth remains visible when another selected source fails.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-complete-file-keeps-its-growth-verdict´
+#[test]
+fn a_complete_file_keeps_its_growth_verdict() {
+    let root = tempfile::tempdir().expect("corpus");
+    declare(
+        root.path(),
+        "root_owner = \"PROJECTA\"\nowners = [\"PROJECTA\", \"EXAMPLE\"]\npartitions = [{ name = \"notes\", owner = \"EXAMPLE\", pattern = '%s\"docs/\" *PATHCHAR' }, { name = \"rest\", owner = \"PROJECTA\", pattern = '(\".\" / \"a\" / \"t\" / \"p\" / \"C\" / \"s\") *PATHCHAR'  }]\nmay_cite = []\n",
+        "environments = []\n",
+        "policies = [{ owner = \"EXAMPLE\", policy = \"legacy.section-references\" }, { owner = \"EXAMPLE\", policy = \"labels.mints-well-formed\" }]\n",
+        "[EXAMPLE.\"legacy.section-references\"]\npath_counts = []\n[EXAMPLE.\"labels.mints-well-formed\"]\nallowances = []\n",
+    );
+    write(
+        root.path(),
+        ".linter/policy-legacy-section-references.toml",
+        "namespace = \"class.linter.policy.legacy.section-references\"\nversion = [1, 0, 0]\n\n[owners.EXAMPLE]\nprose = '%s\"docs/note.md\" / %s\"docs/other.md\"'\n",
+    );
+    write(root.path(), "docs/note.md", "See § 12.3 for details.\n");
+    write(root.path(), "docs/other.md", "plain");
+    track(root.path());
+    fs::write(root.path().join("docs/other.md"), [255]).expect("invalid");
+    for command in ["check", "burn"] {
+        let (_, report) = run(&[command], root.path());
+        assert!(report.to_string().contains("burn_list_growth"), "{report}");
+    }
+}
+
+/// A stale allowance remains comparable after a separate carrier read fails.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-stale-allowance-is-independent-of-a-path-read´
+#[test]
+fn a_stale_allowance_is_independent_of_a_path_read() {
+    let root = comparison_fixture();
+    let policy = "labels.citations-local-resolve";
+    let _baseline = maintain_pair(root.path(), "--append", "EXAMPLE", policy);
+    write(root.path(), "README.md", "Fixed.\n");
+    fs::write(root.path().join("note.toml"), [255]).expect("invalid");
+    let report = maintain_pair(root.path(), "--write", "EXAMPLE", policy);
+    assert_eq!(report["targets"][0]["coverage"], "complete", "{report}");
+}
+
+/// A binary carrier stays opaque and an absent text path has no carrier error.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-carrier-kind-precedes-a-file-read´
+#[test]
+fn a_carrier_kind_precedes_a_file_read() {
+    let root = comparison_fixture();
+    write(root.path(), "tests/image.png", "text");
+    track(root.path());
+    fs::write(root.path().join("tests/image.png"), [255]).expect("opaque");
+    fs::remove_file(root.path().join("note.toml")).expect("remove tracked path");
+    let (_, report) = run(&["check"], root.path());
+    assert!(
+        !report["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|row| row["code"] == "traversal_failure"),
+        "{report}"
+    );
+    let policy = "references.file-paths-absent";
+    let audit = maintain_pair(root.path(), "--audit", "EXAMPLE", policy);
+    assert_eq!(audit["targets"][0]["coverage"], "complete", "{audit}");
+    fs::write(root.path().join(".git/index"), "truncated").expect("damage index");
+    let failed = maintain_pair(root.path(), "--audit", "EXAMPLE", policy);
+    assert_eq!(
+        failed["targets"][0]["coverage"], "evaluation_failed",
+        "{failed}"
+    );
+}
+
+/// A path reader cannot refuse an independent matrix.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-policy-read-does-not-guard-a-projection´
+#[test]
+fn a_policy_read_does_not_guard_a_projection() {
+    let root = comparison_fixture();
+    fs::write(root.path().join("note.toml"), [255]).expect("invalid");
+    let (status, report) = run(&["project", "--write"], root.path());
+    assert_ne!(status, Some(1), "{report}");
+    assert!(report["matrix"].is_object(), "{report}");
+}
+
+/// A missing member cannot certify a unique Python name.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-workspace-error-holds-python-edits´
+#[test]
+fn a_workspace_error_holds_python_edits() {
+    let root = carrier_fixture();
+    let source = "def test_sibling():\n    pass\n";
+    let readable = "ci/test_readable.py";
+    write(root.path(), readable, source);
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\".\", \"lost\"]\n[package]\nname = \"example-project-a\"\n",
+    );
+    write(root.path(), "lost/Cargo.toml", "[package\n");
+    track(root.path());
+    let repaired = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+        .args([
+            "fix",
+            "--profile",
+            "test",
+            "--write",
+            "--allow-dirty",
+            "--root",
+        ])
+        .arg(root.path())
+        .output()
+        .expect("repair");
+    assert_eq!(
+        fs::read(root.path().join(readable)).expect("sibling"),
+        source.as_bytes(),
+        "{repaired:?}"
+    );
+}
+
+/// A declared directory with a broken link cannot go dormant.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-dangling-parts-directory-is-active´
+#[cfg(unix)]
+#[test]
+fn a_dangling_parts_directory_is_active() {
+    let root = tempfile::tempdir().expect("directory");
+    spec_fixture(root.path());
+    track(root.path());
+    let parts = root.path().join(SPEC_PARTS);
+    fs::rename(&parts, root.path().join("held")).expect("move directory");
+    std::os::unix::fs::symlink("missing", parts).expect("dangling link");
+    let (code, report) = run(&["assemble", "--write"], root.path());
+    assert_eq!(code, Some(3), "{report}");
+    assert_eq!(report["assemblies"][0]["dormant"], false);
+}
+
+/// A malformed manifest row cannot shorten the publication.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-malformed-row-blocks-publication´
+#[test]
+fn a_malformed_row_blocks_publication() {
+    let root = tempfile::tempdir().expect("directory");
+    spec_fixture(root.path());
+    let file = root.path().join(SPEC_PARTS).join("assembly.md");
+    let text = fs::read_to_string(&file).expect("rows");
+    fs::write(file, text.replace("beta.md", "../beta.md")).expect("invalid row");
+    track(root.path());
+    let (_, report) = run(&["assemble", "--write"], root.path());
+    assert!(!root.path().join(SPEC_TARGET).exists(), "{report}");
+}
+
+/// A broken implementation file cannot erase the trait pins.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:pins-wait-for-the-package-implementations´
+#[test]
+fn pins_wait_for_the_package_implementations() {
+    let root = characterization_projection_fixture();
+    let trait_file = "packages/demo/src/width.rs";
+    let other = "packages/demo/src/wide.rs";
+    let acute = '\u{b4}';
+    write(
+        root.path(),
+        trait_file,
+        &format!(
+            "trait Width {{\n    /// Bounded by the measurement ({acute}sec:demo:witness{acute}).\n    /// {acute}const:demo:coordinate-width{acute} ({acute}[PROJECTA-alg:const:impls]{acute})\n    const BITS: usize;\n}}\n"
+        ),
+    );
+    write(
+        root.path(),
+        other,
+        "impl Width for u32 { const BITS: usize = 32; }\n",
+    );
+    track(root.path());
+    let (_, first) = run(&["project", "--write"], root.path());
+    let path = root.path().join(trait_file);
+    let held = fs::read(&path).expect("pins");
+    assert!(
+        String::from_utf8_lossy(&held).contains("impls-u32-32"),
+        "{first}"
+    );
+    fs::write(root.path().join(other), "impl {").expect("break source");
+    let (_, report) = run(&["project", "--write"], root.path());
+    assert_eq!(fs::read(&path).expect("pins"), held, "{report}");
+}
+
+/// A partial census permits no stale matrix verdict.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-skipped-matrix-has-no-stale-verdict´
+#[test]
+fn a_skipped_matrix_has_no_stale_verdict() {
+    let root = characterization_projection_fixture();
+    let folder = root.path().join("packages/demo/src/tests");
+    let _readme = folder.join("README.md");
+    let (status, report) = run(&["project", "--write"], root.path());
+    assert_eq!(status, Some(0), "{report}");
+    fs::write(folder.join("resonance.rs"), [255]).expect("interrupt read");
+    for command in ["project", "check"] {
+        let (_, report) = run(&[command], root.path());
+        assert!(
+            !report.to_string().contains("stale_folder_matrix"),
+            "{report}"
+        );
+    }
+}
+
+/// An unreadable Python sibling leaves the mixed matrix intact.
+///
+/// # Panics
+/// Panics if the fixture fails or an incomplete input changes the result.
+/// ´test:integration:a-failed-python-census-keeps-the-folder-rows´
+#[test]
+fn a_failed_python_census_keeps_the_folder_rows() {
+    let root = characterization_projection_fixture();
+    let folder = root.path().join("packages/demo/tests");
+    write(
+        root.path(),
+        "packages/demo/tests/fixture.rs",
+        "#[test]\nfn fixed() {}\n",
+    );
+    let readme = folder.join("README.md");
+    let python = folder.join("test_mixed.py");
+    fs::write(&python, "def test_companion():\n    pass\n").expect("python");
+    track(root.path());
+    let (status, report) = run(&["project", "--write"], root.path());
+    assert!(readme.is_file(), "{status:?} {report}");
+    let held = fs::read(&readme).expect("full matrix");
+    fs::write(python, [255]).expect("interrupt census");
+    let (status, report) = run(&["project", "--write"], root.path());
+    assert_eq!(status, Some(3), "{report}");
+    assert!(String::from_utf8_lossy(&held).contains("companion"));
+    assert_eq!(fs::read(&readme).expect("matrix"), held);
+}
+
+/// A failed publication comparison preserves the existing publication.
+///
+/// # Panics
+/// Panics if the fixture fails or the writer overwrites the failed target.
+/// ´test:integration:an-unreadable-publication-is-not-absent´
+#[test]
+fn an_unreadable_publication_is_not_absent() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    spec_fixture(root.path());
+    track(root.path());
+    let path = root.path().join(SPEC_TARGET);
+    let bytes = b"Author notes\xff\n";
+    fs::write(&path, bytes).expect("invalid publication");
+    let (status, report) = run(&["assemble", "--write"], root.path());
+    assert_eq!(fs::read(&path).expect("preserved"), bytes);
+    assert_eq!(status, Some(3), "{report}");
+    assert_eq!(report["assemblies"][0]["written"], false);
+}
+
+#[cfg(unix)]
+/// Dangling Markdown links leave both the part inventory and the target unresolved.
+///
+/// # Panics
+/// Panics if the fixture fails or a writer follows the link.
+/// ´test:integration:assembly-requires-a-readable-directory-inventory´
+#[test]
+fn assembly_requires_a_readable_directory_inventory() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().expect("temporary directory");
+    spec_fixture(root.path());
+    let part = root.path().join(SPEC_PARTS).join("other.md");
+    let target = root.path().join(SPEC_TARGET);
+    let missing = root.path().join("missing.md");
+    track(root.path());
+    symlink(&missing, &part).expect("dangling part");
+    let (status, report) = run(&["assemble", "--write"], root.path());
+    assert!(target.exists(), "{report}");
+    assert_eq!(status, Some(0), "{report}");
+    fs::remove_file(&target).expect("restore publication");
+    fs::remove_file(part).expect("restore inventory");
+    symlink(&missing, &target).expect("dangling publication");
+    let (status, report) = run(&["assemble", "--write"], root.path());
+    assert_eq!(status, Some(3), "{report}");
+    assert!(!missing.exists());
 }
 
 /// Projection fixes the report and every file the writer owns.

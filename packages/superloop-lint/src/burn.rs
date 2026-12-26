@@ -1509,8 +1509,35 @@ fn tally(occurrences: &[BurnOccurrence]) -> Vec<BurnRow> {
         .collect()
 }
 
-/// Read a file, reporting rather than raising what could not be read.
-fn read(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<String> {
+/// Growth is positive evidence. Only a shortfall requires the old path's full count.
+pub fn observed_path(finding: &Finding, failures: &[Finding]) -> bool {
+    let Finding::StaleBurnEntry { path, .. } = finding else {
+        return true;
+    };
+    !failures.iter().any(|failure| match failure {
+        Finding::TraversalFailure { path: failed, .. }
+        | Finding::SourceParseFailure { path: failed, .. } => failed == path,
+        _ => true,
+    })
+}
+
+/// Absence and non-file entries supply no bytes to these three policies.
+pub fn regular(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> bool {
+    match fs::metadata(root.join(relative)) {
+        Ok(metadata) => metadata.is_file(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            findings.push(Finding::TraversalFailure {
+                path: crate::pattern::display_path(relative),
+                message: error.to_string(),
+            });
+            false
+        }
+    }
+}
+
+/// Read a selected file once its kind is known.
+pub fn read(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<String> {
     match fs::read_to_string(root.join(relative)) {
         Ok(text) => Some(text),
         Err(error) => {
@@ -1525,7 +1552,7 @@ fn read(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<Str
 }
 
 /// Read arbitrary file bytes, reporting rather than raising what could not be read.
-fn read_bytes(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<Vec<u8>> {
+pub fn read_bytes(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<Vec<u8>> {
     match fs::read(root.join(relative)) {
         Ok(bytes) => Some(bytes),
         Err(error) => {

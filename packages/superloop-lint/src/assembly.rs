@@ -449,6 +449,11 @@ pub struct Assembled {
 /// decides.
 #[must_use]
 pub fn read_manifest(path: &Path, source: &str) -> (Vec<PartRow>, Vec<Finding>) {
+    let (rows, findings, _) = parse_manifest(path, source);
+    (rows, findings)
+}
+
+fn parse_manifest(path: &Path, source: &str) -> (Vec<PartRow>, Vec<Finding>, bool) {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
@@ -537,12 +542,38 @@ fn is_draft_paragraph(events: &[Event<'_>]) -> bool {
 pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Finding>) {
     let mut findings = Vec::new();
 
-    if !root.join(assembly.parts()).is_dir() {
-        return (dormant(), findings);
+    let directory = root.join(assembly.parts());
+    match fs::metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Err(error) if crate::observation::destination::absent(&directory, &error) => {
+            return (dormant(), findings);
+        }
+        result => {
+            findings.push(Finding::TraversalFailure {
+                path: display(assembly.parts()),
+                message: result.err().map_or_else(
+                    || "expected a parts directory".to_owned(),
+                    |error| error.to_string(),
+                ),
+            });
+            return (unassembled(), findings);
+        }
     }
 
     let manifest = match fs::read_to_string(root.join(assembly.manifest())) {
         Ok(text) => text,
+        Err(error)
+            if !crate::observation::destination::absent(
+                &root.join(assembly.manifest()),
+                &error,
+            ) =>
+        {
+            findings.push(Finding::TraversalFailure {
+                path: display(assembly.manifest()),
+                message: error.to_string(),
+            });
+            return (unassembled(), findings);
+        }
         Err(_error) => {
             findings.push(Finding::MissingAssemblyManifest {
                 parts: display(assembly.parts()),
@@ -555,10 +586,15 @@ pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Find
 
     let draft = is_draft(&manifest);
 
-    let (rows, manifest_findings) = read_manifest(assembly.manifest(), &manifest);
+    let (rows, manifest_findings, complete_rows) = parse_manifest(assembly.manifest(), &manifest);
     findings.extend(manifest_findings);
+    if !complete_rows {
+        return (unassembled(), findings);
+    }
 
-    let present = present_parts(root, assembly, &mut findings);
+    let Some(present) = present_parts(root, assembly, &mut findings) else {
+        return (unassembled(), findings);
+    };
     let listed = check_membership(assembly, &rows, &present, &mut findings);
 
     let Some(listed) = listed else {
@@ -584,7 +620,12 @@ pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Find
     let text = assemble_text(assembly, &texts);
 
     if !draft {
-        findings.extend(freshness(root, assembly, &text));
+        let verdict = freshness(root, assembly, &text);
+        if matches!(verdict.as_slice(), [Finding::TraversalFailure { .. }]) {
+            findings.extend(verdict);
+            return (unassembled(), findings);
+        }
+        findings.extend(verdict);
     }
 
     (
@@ -724,16 +765,20 @@ const fn unassembled() -> Assembled {
 }
 
 /// Every Markdown file standing in a parts directory, manifest excepted.
-fn present_parts(root: &Path, assembly: &Assembly, findings: &mut Vec<Finding>) -> Vec<String> {
+fn present_parts(
+    root: &Path,
+    assembly: &Assembly,
+    findings: &mut Vec<Finding>,
+) -> Option<Vec<String>> {
     match part_names(root, assembly) {
-        Ok(names) => names,
+        Ok(names) => Some(names),
         Err(error) => {
             findings.push(Finding::TraversalFailure {
                 path: display(assembly.parts()),
                 message: error,
             });
 
-            Vec::new()
+            None
         }
     }
 }
@@ -742,12 +787,29 @@ fn present_parts(root: &Path, assembly: &Assembly, findings: &mut Vec<Finding>) 
 fn part_names(root: &Path, assembly: &Assembly) -> Result<Vec<String>, String> {
     let entries = fs::read_dir(root.join(assembly.parts())).map_err(|error| error.to_string())?;
 
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_file())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name != MANIFEST_FILE && name.to_lowercase().ends_with(".md"))
-        .collect();
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == MANIFEST_FILE || !name.to_lowercase().ends_with(".md") {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!(
+                    "{}: {error}",
+                    display(&assembly.parts().join(entry.file_name()))
+                ));
+            }
+        };
+        if metadata.is_file() {
+            names.push(name.into_owned());
+        }
+    }
 
     names.sort();
 
@@ -805,7 +867,15 @@ fn freshness(root: &Path, assembly: &Assembly, text: &str) -> Vec<Finding> {
     };
 
     match fs::read_to_string(root.join(assembly.target())) {
-        Err(_error) => stale("the assembled document is not there".to_owned()),
+        Err(error)
+            if crate::observation::destination::absent(&root.join(assembly.target()), &error) =>
+        {
+            stale("the assembled document is not there".to_owned())
+        }
+        Err(error) => vec![Finding::TraversalFailure {
+            path: display(assembly.target()),
+            message: error.to_string(),
+        }],
         Ok(found) if found == text => Vec::new(),
         Ok(found) => stale(first_difference(text, &found)),
     }
@@ -855,6 +925,7 @@ struct Reader<'a> {
     cells: Vec<String>,
     cell: String,
     in_cell: bool,
+    incomplete: bool,
     row_start: usize,
     rows: Vec<PartRow>,
     findings: Vec<Finding>,
@@ -869,6 +940,7 @@ impl<'a> Reader<'a> {
             cells: Vec::new(),
             cell: String::new(),
             in_cell: false,
+            incomplete: false,
             row_start: 0,
             rows: Vec::new(),
             findings: Vec::new(),
@@ -912,6 +984,7 @@ impl<'a> Reader<'a> {
         let location = Location::new(self.path, self.source, self.row_start);
 
         let [name] = self.cells.as_slice() else {
+            self.incomplete = true;
             self.findings.push(Finding::MalformedManifestRow {
                 text: self.cells.join(" | "),
                 reason: format!("a manifest row has one cell, not {}", self.cells.len()),
@@ -921,6 +994,7 @@ impl<'a> Reader<'a> {
         };
 
         if let Some(reason) = malformed_part_name(name) {
+            self.incomplete = true;
             self.findings.push(Finding::MalformedManifestRow {
                 text: name.clone(),
                 reason,
@@ -944,8 +1018,8 @@ impl<'a> Reader<'a> {
         });
     }
 
-    fn finish(self) -> (Vec<PartRow>, Vec<Finding>) {
-        (self.rows, self.findings)
+    fn finish(self) -> (Vec<PartRow>, Vec<Finding>, bool) {
+        (self.rows, self.findings, !self.incomplete)
     }
 }
 

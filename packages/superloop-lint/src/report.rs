@@ -81,7 +81,10 @@ pub struct ReportedFinding {
     /// The finding itself, tagged by its code.
     #[serde(flatten)]
     pub finding: Finding,
-    /// The emitting profile where the finding's variant cannot identify it.
+    /// The policy whose independent file read failed outside the graph.
+    #[serde(skip)]
+    pub(crate) read_policy: Option<&'static str>,
+    /// Profile attribution for ambiguous findings.
     #[serde(skip)]
     pub(crate) producer: Option<&'static str>,
 }
@@ -94,6 +97,7 @@ impl From<Finding> for ReportedFinding {
             message: finding.to_string(),
             finding,
             producer: None,
+            read_policy: None,
         }
     }
 }

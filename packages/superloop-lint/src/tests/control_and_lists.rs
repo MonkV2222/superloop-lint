@@ -885,8 +885,10 @@ fn reach_uses_the_declaration_owner_and_unknown_producers_stay_unknown() {
         crate::application::governing_owner(partition, &reach),
         Some("PROJECTA")
     );
-    let mut join = crate::application::EmittingPolicy::new(root.path());
-    assert_eq!(join.of(&reach), Some("owners.reach-conform"));
+    assert_eq!(
+        crate::application::EmittingPolicy::of(&reach),
+        Some("owners.reach-conform")
+    );
     let unowned = Finding::ReachDeclarationOmission {
         corpus: "OTHER".to_owned(),
         location: crate::finding::Location::new("absent.md", "A note.\n", 0),
@@ -902,24 +904,39 @@ fn reach_uses_the_declaration_owner_and_unknown_producers_stay_unknown() {
         reason: "a source shape".to_owned(),
         location: crate::finding::Location::new("note.md", "A note.\n", 0),
     };
-    assert_eq!(join.of_with_producer(&shared, None), None);
     assert_eq!(
-        join.of_with_producer(&shared, Some("profile.tests-conform")),
+        crate::application::EmittingPolicy::of_with_producer(&shared, None),
+        None
+    );
+    assert_eq!(
+        crate::application::EmittingPolicy::of_with_producer(
+            &shared,
+            Some("profile.tests-conform")
+        ),
         Some("profile.tests-conform")
     );
     assert_eq!(
-        join.of_with_producer(&shared, Some("profile.todos-conform")),
+        crate::application::EmittingPolicy::of_with_producer(
+            &shared,
+            Some("profile.todos-conform")
+        ),
         Some("profile.todos-conform")
     );
     assert_eq!(
-        join.of_with_producer(&shared, Some("profile.legacy-conform")),
+        crate::application::EmittingPolicy::of_with_producer(
+            &shared,
+            Some("profile.legacy-conform")
+        ),
         Some("profile.legacy-conform")
     );
     let constant = Finding::MissingConstantWarrant {
         identity: crate::label::Label::parse("const:demo:width").expect("constant label"),
         location: crate::finding::Location::new("note.md", "A note.\n", 0),
     };
-    assert_eq!(join.of(&constant), Some("profile.constants-conform"));
+    assert_eq!(
+        crate::application::EmittingPolicy::of(&constant),
+        Some("profile.constants-conform")
+    );
 }
 
 /// A list the writer renders is a list the loader reads back unchanged, so

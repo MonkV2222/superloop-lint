@@ -10,8 +10,7 @@ use super::{
     configuration, cover_legacy, execution_plan, extend_findings, label_code_surface_prepared,
     planned_folders, policy_attribution, selected_claim_assets, summarise_coverage,
     take_planned_legacy_census, take_planned_todo_census, ungoverned_findings, verify_assemblies,
-    verify_configuration_with_plan, verify_indexes, verify_layers, verify_migrations,
-    verify_planned_matrices,
+    verify_indexes, verify_layers, verify_migrations, verify_planned_matrices,
 };
 use crate::observation::{StageDescriptor as Stage, StageMode as Mode, WorkCounter as Counter};
 
@@ -87,7 +86,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
     test_demand.extend(test_sources.iter().cloned());
     let mut facts =
         crate::source_facts::SourceFacts::new(&test_demand, plan.profiles().constant_sources());
-    let (profile, assets, profile_findings) = {
+    let (profile, assets, profile_findings, test_reads) = {
         let observation_span = crate::observation_span!("check.inventory.tests");
         crate::observation::apply_attribution(
             &observation_span,
@@ -96,9 +95,10 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
         let _observation_guard = observation_span.entered();
         {
             crate::observation::add(Counter::ChecksRun, 1);
-            let (test_census, _census_findings) =
+            let (test_census, test_reads) =
                 crate::census::take_planned_census_prepared(root, &test_sources, &mut facts);
-            analyze_profile(&packages, &test_census)
+            let (profile, assets, findings) = analyze_profile(&packages, &test_census);
+            (profile, assets, findings, test_reads)
         }
     };
 
@@ -218,12 +218,15 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
             verify_indexes(root, &assets, &indexes)
         }
     };
-    let (matrix_folders, matrix_walk_findings) = {
+    let mut incomplete = super::incomplete_folders(&test_reads);
+    incomplete.extend(super::incomplete_folders(&code_findings));
+    let (mut matrix_folders, matrix_walk_findings) = {
         let observation_span = crate::observation_span!("check.matrices.plan");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
         let _observation_guard = observation_span.entered();
         planned_folders(plan.profiles().sources(), names.as_ref(), &matrices)
     };
+    matrix_folders.retain(|folder| !incomplete.contains(folder.directory()));
     let (matrix, matrix_findings) = {
         let observation_span = crate::observation_span!("check.matrices.check");
         crate::observation::apply_attribution(
@@ -245,13 +248,14 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
             verify_assemblies(root, plan.publications())
         }
     };
+    let mut path_reads = Vec::new();
     let (censused, burn_findings) = {
         let observation_span = crate::observation_span!("check.migrations.check");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
         let _observation_guard = observation_span.entered();
         {
             crate::observation::add(Counter::ChecksRun, 1);
-            verify_migrations(root, plan)
+            verify_migrations(root, plan, &mut path_reads)
         }
     };
     let (layers, layer_findings) = {
@@ -267,7 +271,11 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
         let observation_span = crate::observation_span!("guard.configuration");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
         let _observation_guard = observation_span.entered();
-        verify_configuration_with_plan(plan, &cited_edges(adoption, &analysis))
+        super::verify_with_reads(
+            plan.write_guard(),
+            &cited_edges(adoption, &analysis),
+            &mut path_reads,
+        )
     };
 
     let (mut before, mut producers) = {
@@ -297,6 +305,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
                 profile_findings,
                 Some("profile.tests-conform"),
             );
+            extend_findings(&mut before, &mut producers, test_reads, None);
             extend_findings(&mut before, &mut producers, todo_census_findings, None);
             extend_findings(
                 &mut before,
@@ -343,6 +352,14 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
             crate::public_set::check(root)
         }
     };
+    let mut independent = Vec::new();
+    for (policy, failure) in path_reads {
+        if !before.contains(&failure) {
+            independent.push((policy, failure.clone()));
+            before.push(failure);
+            producers.push(Some(policy));
+        }
+    }
     let tolerated = {
         let observation_span = crate::observation_span!("check.findings.attribute");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
@@ -359,7 +376,8 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
                 plan,
                 &analysis,
                 &mut before,
-                &producers,
+                &mut producers,
+                &independent,
                 configuration.as_mut(),
             )
         }
@@ -389,17 +407,32 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
                 configuration,
             };
 
+            let failures: Vec<_> = before
+                .iter()
+                .chain(analysis.findings())
+                .filter(|finding| {
+                    crate::control::evaluation_failure(finding)
+                        && !independent.iter().any(|(_, failure)| failure == *finding)
+                })
+                .cloned()
+                .collect();
             let mut report =
                 CheckReport::new(root, &analysis, passes, verdicts, before, &tolerated);
             for (reported, producer) in report.findings.iter_mut().zip(producers) {
                 reported.producer = producer;
+                reported.read_policy = independent
+                    .iter()
+                    .find(|(_, failure)| failure == &reported.finding)
+                    .map(|(policy, _)| *policy);
             }
-            let mut emitting = super::EmittingPolicy::new(root);
             for reported in &mut report.findings {
                 if reported.tolerated || reported.finding.allowance_subject().is_none() {
                     continue;
                 }
-                let policy = emitting.of_with_producer(&reported.finding, reported.producer);
+                let policy = crate::application::EmittingPolicy::of_with_producer(
+                    &reported.finding,
+                    reported.producer,
+                );
                 let owner = super::governing_owner(plan.topology().partition(), &reported.finding);
                 if let Some(pair) = plan.snapshot().policies().iter().find(|pair| {
                     pair.family.is_none()
@@ -410,6 +443,11 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
                             Some(crate::snapshot::Rows::Allowances(_))
                         )
                 }) {
+                    if plan.control_write().observation(pair).is_none_or(|route| {
+                        !crate::control::allowance_route_complete(&route, failures.iter())
+                    }) {
+                        continue;
+                    }
                     let _ignored = write!(
                         reported.message,
                         "; to retain exceptions, run superloop-lint burn --append --root {} --owner {} --policy {} and review the diff; this can add or increase allowances for other findings in the selected pair.",

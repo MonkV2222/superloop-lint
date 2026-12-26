@@ -98,6 +98,7 @@
 //! | [`the_universe_is_the_catalog_s_domain_and_a_row_outside_it_is_idle`] | interchange | The universe is pre-filtered by the carrier catalog, and every coverage judgment is taken over what survives that filter. An out-of-domain path is governed by nothing, excluded by nothing and reported as nothing, whatever rows stand; an in-domain path a declared gloss does not name is governed and the gloss is what fails; and a row whose pattern can only reach out-of-domain paths reaches nothing at all and is idle. The three cases are one boundary read from both sides, which is why they are proved together. |
 //! | [`a_governed_document_is_judged_in_the_carrier_its_name_names`] | interchange | A governed document is judged in the carrier its name names, and every carrier's verdict reaches one report. A path a list tolerates is silent however it fails, and the violation identity is the path: a file failing three ways is one debt and not three, which is what the path-set codec says. |
 //! | [`a_carrier_named_outside_text_reaches_the_envelope_verdict`] | interchange | A byte-named carrier reaches its envelope verdict on Unix, where its native path exists; a text-only lookup skipped it before any read. |
+//! | [`interchange_read_failure_preserves_evidence`] |  | A failed read is distinct from an empty set of violations. |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1560,16 +1561,21 @@ pub fn carriers(root: &Path, governed: &[Governed]) -> Vec<Finding> {
 }
 
 /// The defects every governed entry's envelope carries, entry by entry.
-fn envelopes(root: &Path, governed: &[Governed]) -> Vec<(String, Vec<Defect>, Carrier)> {
+fn envelopes(
+    root: &Path,
+    governed: &[Governed],
+    errors: &mut Vec<Finding>,
+    tolerated: &BTreeSet<&BytePath>,
+) -> Vec<(String, Vec<Defect>, Carrier)> {
     let mut read = Vec::new();
 
     for entry in governed {
         // A link is named by the configuration pass and has nothing to parse.
-        let Some(full) = under(root, &entry.path) else {
+        let Some(full) = crate::pattern::native_path(&entry.path) else {
             continue;
         };
 
-        if full.is_symlink() {
+        if tolerated.contains(&entry.path) || root.join(&full).is_symlink() {
             continue;
         }
 
@@ -1579,7 +1585,10 @@ fn envelopes(root: &Path, governed: &[Governed]) -> Vec<(String, Vec<Defect>, Ca
             continue;
         };
 
-        let Ok(bytes) = std::fs::read(&full) else {
+        if !crate::burn::regular(root, &full, errors) {
+            continue;
+        }
+        let Some(bytes) = crate::burn::read_bytes(root, &full, errors) else {
             continue;
         };
 
@@ -1598,12 +1607,10 @@ pub fn conform(
     root: &Path,
     governed: &[Governed],
     tolerated: &BTreeSet<&BytePath>,
+    errors: &mut Vec<Finding>,
 ) -> Vec<Finding> {
-    let excused: BTreeSet<String> = tolerated.iter().map(|path| path.display()).collect();
-
-    envelopes(root, governed)
+    envelopes(root, governed, errors, tolerated)
         .into_iter()
-        .filter(|(path, _, _)| !excused.contains(path))
         .flat_map(|(path, defects, carrier)| {
             defects
                 .into_iter()
@@ -1621,8 +1628,12 @@ pub fn conform(
 /// The identity is a path and a file holds at most one violation, whatever
 /// number of defects its envelope carries, which is what the path-set codec
 /// says. A file failing three ways is one debt and not three.
-pub fn violating_paths<'a>(root: &Path, governed: &'a [Governed]) -> BTreeSet<&'a BytePath> {
-    let failing: BTreeSet<String> = envelopes(root, governed)
+pub fn violating_paths<'a>(
+    root: &Path,
+    governed: &'a [Governed],
+    errors: &mut Vec<Finding>,
+) -> BTreeSet<&'a BytePath> {
+    let failing: BTreeSet<String> = envelopes(root, governed, errors, &BTreeSet::new())
         .into_iter()
         .map(|(path, _, _)| path)
         .collect();
@@ -2841,7 +2852,7 @@ mod tests {
 
         // And neither the link nor the image reaches the envelope verdict.
         assert_eq!(
-            conform(root.path(), &governed, &BTreeSet::new()),
+            conform(root.path(), &governed, &BTreeSet::new(), &mut Vec::new()),
             [] as [Finding; 0]
         );
     }
@@ -3114,7 +3125,7 @@ mod tests {
 
         assert!(findings.is_empty(), "{findings:?}");
 
-        let judged = conform(root.path(), &governed, &BTreeSet::new());
+        let judged = conform(root.path(), &governed, &BTreeSet::new(), &mut Vec::new());
         let texts: Vec<String> = judged.iter().map(ToString::to_string).collect();
 
         assert_eq!(
@@ -3130,7 +3141,7 @@ mod tests {
 
         // The TOML file fails two ways and is one violation, because the identity
         // is the path and a file holds at most one.
-        let violating: Vec<String> = violating_paths(root.path(), &governed)
+        let violating: Vec<String> = violating_paths(root.path(), &governed, &mut Vec::new())
             .iter()
             .map(|path| path.display())
             .collect();
@@ -3143,7 +3154,7 @@ mod tests {
         // A tolerated path is silent however it fails.
         let listed = path("config/bad.toml");
         let tolerated = BTreeSet::from([&listed]);
-        let judged = conform(root.path(), &governed, &tolerated);
+        let judged = conform(root.path(), &governed, &tolerated, &mut Vec::new());
 
         assert_eq!(
             codes(&judged),
@@ -3153,6 +3164,12 @@ mod tests {
                 "interchange_envelope"
             ]
         );
+        let held = root.path().join("config/bad.toml");
+        std::fs::remove_file(&held).expect("remove document");
+        std::fs::create_dir(&held).expect("directory instead of document");
+        let mut errors = Vec::new();
+        let _listed = conform(root.path(), &governed, &tolerated, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     /// A byte-named carrier reaches its envelope verdict on Unix, where its
@@ -3187,7 +3204,7 @@ mod tests {
         assert_eq!(governed.len(), 1);
         assert_eq!(carriers(root.path(), &governed), []);
 
-        let judged = conform(root.path(), &governed, &BTreeSet::new());
+        let judged = conform(root.path(), &governed, &BTreeSet::new(), &mut Vec::new());
         assert_eq!(codes(&judged), ["interchange_envelope"]);
         assert!(
             judged[0]
@@ -3196,5 +3213,25 @@ mod tests {
             "{}",
             judged[0]
         );
+    }
+    /// A failed read is distinct from an empty set of violations.
+    ///
+    /// # Panics
+    /// Panics if the fixture cannot be prepared or the read failure disappears.
+    /// ´test:unit:interchange-read-failure-preserves-evidence´
+    #[test]
+    fn interchange_read_failure_preserves_evidence() {
+        let root = tempfile::tempdir().expect("root");
+        let inaccessible = root.path().join("x".repeat(4096));
+        let paths = [path("config/good.toml")];
+        let declared = parameters(
+            Vec::new(),
+            vec![row("service-config", "%s\"config\" [ \"/\" *VCHAR ]")],
+        );
+        let (governed, _) = govern(&declared, &accounted(&paths));
+        let mut errors = Vec::new();
+        assert!(super::violating_paths(&inaccessible, &governed, &mut errors).is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].to_string().contains("good.toml"));
     }
 }

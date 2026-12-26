@@ -10,6 +10,8 @@
 //! | [`two_policies_on_one_empty_owner_make_one_advisory`] |  | An owner with no files gets one advisory naming each of its policies once, however many families are active; an owner with files gets none. |
 //! | [`unused_capacity_location_selects_exact_row`] | report | Capacity points at the exact owner and subject row even when hand spacing differs. |
 //! | [`prepared_test_facts_track_current_bytes`] | application | A compiled plan supplies source demand; unchanged bytes reuse one Rust parse and changed bytes replace it. A compiled plan supplies source demand; unchanged bytes reuse one Rust parse, changed bytes replace it, and failed reads remain visible. |
+//! | [`foreign_selection_failure_blocks_label_comparison`] |  | The definition owner depends on the completeness of foreign consumers. |
+//! | [`notice_read_survives_a_later_success`] |  | The graph retains the failure when the notice pass alone loses its source. |
 //! | [`declared_package_owners_select_profiles_and_cited_pairs`] | report | Declared package owners satisfy imported dependencies and select profile censuses, even when their names differ from the workspace crate names. A file-list partition attributes the member through its manifest; both fix profiles leave its bytes untouched while inactive and report its declared owner when an active sweep refuses a block documentation comment. |
 //! | [`missing_cited_pairs_name_the_declared_root`] | report | Missing prerequisites retain the declared root and citing owner names. |
 //! | [`a_finding_in_a_file_named_with_a_percent_is_attributed_to_its_pair`] | report | A near miss in a file whose name contains a literal percent is counted against its pair and prints the percent in the reversible display. |
@@ -119,6 +121,39 @@ const fn policy_attribution(policy: &str) -> Attribution<'_> {
     }
 }
 
+fn failed_sources(findings: &[Finding]) -> impl Iterator<Item = &str> {
+    findings.iter().filter_map(|finding| match finding {
+        Finding::TraversalFailure { path, .. } | Finding::SourceParseFailure { path, .. } => {
+            Some(path.as_str())
+        }
+        _ => None,
+    })
+}
+
+fn incomplete_packages<'a>(
+    sources: &'a [crate::plan::ProfileSource],
+    findings: &[Finding],
+) -> std::collections::BTreeSet<&'a str> {
+    failed_sources(findings)
+        .filter_map(|path| {
+            sources
+                .iter()
+                .find(|source| crate::pattern::display_path(source.path()) == path)
+                .map(crate::plan::ProfileSource::package)
+        })
+        .collect()
+}
+
+fn incomplete_folders(findings: &[Finding]) -> std::collections::BTreeSet<std::path::PathBuf> {
+    failed_sources(findings)
+        .filter_map(|path| {
+            let bytes = crate::pattern::BytePath::decode(path).ok()?;
+            let source = crate::pattern::native_path(&bytes)?;
+            source.parent().map(Path::to_path_buf)
+        })
+        .collect()
+}
+
 /// Keep source attribution beside each finding without adding it to its hash or JSON.
 fn extend_findings(
     findings: &mut Vec<Finding>,
@@ -126,8 +161,17 @@ fn extend_findings(
     segment: Vec<Finding>,
     producer: Option<&'static str>,
 ) {
-    producers.extend(std::iter::repeat_n(producer, segment.len()));
-    findings.extend(segment);
+    for finding in segment {
+        if matches!(
+            finding,
+            Finding::TraversalFailure { .. } | Finding::SourceParseFailure { .. }
+        ) && findings.contains(&finding)
+        {
+            continue;
+        }
+        producers.push(producer);
+        findings.push(finding);
+    }
 }
 
 // Label resolution still needs code mints and their owned commentary places
@@ -141,19 +185,27 @@ fn label_code_surface_prepared(
         let observation_span = crate::observation_span!("check.code.harvest");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
         let _observation_guard = observation_span.entered();
-        label_code_surface_unobserved(plan, facts)
+        label_code_surface_unobserved(plan, facts, || {
+            take_planned_todo_census(plan.root(), plan.profiles().sources())
+        })
     }
 }
 
 fn label_code_surface_unobserved(
     plan: &ExecutionPlan,
     facts: &mut crate::source_facts::SourceFacts,
+    read_todos: impl FnOnce() -> (crate::todo::TodoCensus, Vec<Finding>),
 ) -> (CodeSurface, Vec<Finding>) {
     let packages = plan.workspace().packages();
     let (tests, mut findings) =
         crate::census::take_planned_census_prepared(plan.root(), plan.profiles().sources(), facts);
     let (assets, _) = cover(packages, &tests);
-    let (todos, _) = take_planned_todo_census(plan.root(), plan.profiles().sources());
+    let (todos, todo_reads) = read_todos();
+    findings.extend(
+        todo_reads
+            .into_iter()
+            .filter(|finding| matches!(finding, Finding::TraversalFailure { .. })),
+    );
     let (notices, _) = cover_todos(packages, &todos);
     let (_, claims, _) = analyze_claims(&assets, &[]);
     let (citations, code_findings) =
@@ -247,13 +299,32 @@ pub fn verify_configuration_with_plan(
     verify_configuration_with_guard(plan.write_guard(), citations)
 }
 
+pub fn verify_configuration_with_guard(
+    plan: WriteGuardPlan<'_>,
+    citations: &[CitedEdge],
+) -> (Option<ConfigurationCounts>, Vec<crate::finding::Finding>) {
+    let mut reads = Vec::new();
+    let (counts, mut findings) = verify_with_reads(plan, citations, &mut reads);
+    merge_reads(&mut findings, reads);
+    (counts, findings)
+}
+
+fn merge_reads(findings: &mut Vec<Finding>, reads: Vec<(&'static str, Finding)>) {
+    for (_, failure) in reads {
+        if !findings.contains(&failure) {
+            findings.push(failure);
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the configuration checks retain their execution order"
 )]
-pub fn verify_configuration_with_guard(
+fn verify_with_reads(
     plan: WriteGuardPlan<'_>,
     citations: &[CitedEdge],
+    reads: &mut Vec<(&'static str, Finding)>,
 ) -> (Option<ConfigurationCounts>, Vec<crate::finding::Finding>) {
     let root = plan.root();
     let snapshot = plan.snapshot();
@@ -318,7 +389,15 @@ pub fn verify_configuration_with_guard(
             let governed = spdx_selection.governed();
             let section_findings = spdx_selection.findings();
             let carrier_findings = carriers(root, governed);
-            let header_findings = conform(root, snapshot.spdx(), governed, &tolerated(SPDX_POLICY));
+            let mut errors = Vec::new();
+            let header_findings = conform(
+                root,
+                snapshot.spdx(),
+                governed,
+                &tolerated(SPDX_POLICY),
+                &mut errors,
+            );
+            reads.extend(errors.into_iter().map(|failure| (SPDX_POLICY, failure)));
             (section_findings, carrier_findings, header_findings)
         }
     };
@@ -335,8 +414,18 @@ pub fn verify_configuration_with_guard(
             let enveloped = interchange_selection.governed();
             let envelope_section_findings = interchange_selection.findings();
             let envelope_carrier_findings = crate::interchange::carriers(root, enveloped);
-            let envelope_findings =
-                crate::interchange::conform(root, enveloped, &tolerated(INTERCHANGE_POLICY));
+            let mut errors = Vec::new();
+            let envelope_findings = crate::interchange::conform(
+                root,
+                enveloped,
+                &tolerated(INTERCHANGE_POLICY),
+                &mut errors,
+            );
+            reads.extend(
+                errors
+                    .into_iter()
+                    .map(|failure| (INTERCHANGE_POLICY, failure)),
+            );
             (
                 envelope_section_findings,
                 envelope_carrier_findings,
@@ -389,7 +478,13 @@ pub fn verify_configuration_with_guard(
             let governed = reference_selection.governed();
             let reference_gloss_findings = reference_selection.findings();
             let lexicon = crate::reference::Lexicon::from_tracked(universe);
-            let censused = crate::reference::census(root, &lexicon, governed);
+            let mut errors = Vec::new();
+            let censused = crate::reference::census(root, &lexicon, governed, &mut errors);
+            reads.extend(
+                errors
+                    .into_iter()
+                    .map(|failure| (REFERENCES_POLICY, failure)),
+            );
             let carrier_kind_findings = crate::reference::carriers(&censused);
             let citation_findings = crate::reference::conform(&censused, &ceilings);
             (
@@ -630,37 +725,19 @@ mod empty_owner_diagnostic_tests {
 /// reference recognizers whose findings name no family — nothing is returned,
 /// because choosing between them here would be an attribution nobody declared.
 ///
-/// One source is read at most once. The local and imported citation programmes
-/// are told apart by how the occurrence is written, which is a fact about the
-/// source; reading it per finding would read one file once per finding standing
-/// in it.
-pub struct EmittingPolicy<'a> {
-    /// The root the located sources stand under.
-    root: &'a Path,
-    /// Each source read so far, absent where it could not be read.
-    sources: BTreeMap<PathBuf, Option<String>>,
-}
+pub struct EmittingPolicy;
 
-impl<'a> EmittingPolicy<'a> {
-    /// Open the join over one repository root.
-    pub const fn new(root: &'a Path) -> Self {
-        Self {
-            root,
-            sources: BTreeMap::new(),
-        }
-    }
-
+impl EmittingPolicy {
     /// Resolve a producer declared at emission, falling back to an unambiguous variant join.
     pub fn of_with_producer(
-        &mut self,
         finding: &Finding,
         producer: Option<&'static str>,
     ) -> Option<&'static str> {
-        producer.or_else(|| self.of(finding))
+        producer.or_else(|| Self::of(finding))
     }
 
     /// The programme that emitted this finding, where exactly one does.
-    pub fn of(&mut self, finding: &Finding) -> Option<&'static str> {
+    pub fn of(finding: &Finding) -> Option<&'static str> {
         if finding.primary_location().is_some_and(Location::is_data) {
             return Some(crate::subscribe::DATA_CITATIONS_POLICY);
         }
@@ -679,8 +756,8 @@ impl<'a> EmittingPolicy<'a> {
             | Finding::UnresolvedCitationBlockedImport { .. } => {
                 Some("labels.citations-local-resolve")
             }
-            Finding::UnresolvedCitation { location, .. } => {
-                if self.imported(location) {
+            Finding::UnresolvedCitation { imported, .. } => {
+                if imported.is_some() {
                     Some("labels.citations-imported-resolve")
                 } else {
                     Some("labels.citations-local-resolve")
@@ -755,20 +832,6 @@ impl<'a> EmittingPolicy<'a> {
             _ => None,
         }
     }
-
-    /// Whether the occurrence at a location is written as an import.
-    fn imported(&mut self, location: &Location) -> bool {
-        let source = self
-            .sources
-            .entry(location.path().to_path_buf())
-            .or_insert_with(|| fs::read_to_string(self.root.join(location.path())).ok());
-
-        source
-            .as_ref()
-            .and_then(|text| text.get(location.offset()..))
-            .and_then(|suffix| suffix.chars().nth(1))
-            == Some('[')
-    }
 }
 
 /// Count every finding against the pair that produced it and return the report
@@ -791,19 +854,18 @@ fn attribute_findings(
     plan: &ExecutionPlan,
     analysis: &Analysis,
     raised: &mut Vec<Finding>,
-    producers: &[Option<&'static str>],
+    producers: &mut Vec<Option<&'static str>>,
+    independent: &[(&str, Finding)],
     mut counts: Option<&mut ConfigurationCounts>,
 ) -> BTreeSet<usize> {
     let mut tolerated = BTreeSet::new();
     let mut seen = BTreeMap::<(Pair, crate::finding::AllowanceSubject), u64>::new();
 
     let partition = plan.topology().partition();
-    let mut join = EmittingPolicy::new(plan.root());
 
     for (index, finding) in raised.iter().chain(analysis.findings()).enumerate() {
         let producer = producers.get(index).copied().flatten();
-        let attributed = join
-            .of_with_producer(finding, producer)
+        let attributed = EmittingPolicy::of_with_producer(finding, producer)
             .zip(governing_owner(partition, finding));
         let pair = attributed.and_then(|(policy, owner)| {
             plan.snapshot()
@@ -855,7 +917,10 @@ fn attribute_findings(
         };
         if !crate::control::allowance_route_complete(
             &route,
-            raised.iter().chain(analysis.findings()),
+            raised
+                .iter()
+                .chain(analysis.findings())
+                .filter(|finding| !independent.iter().any(|(_, failure)| failure == *finding)),
         ) {
             continue;
         }
@@ -891,6 +956,7 @@ fn attribute_findings(
     let carrier_len = raised.len();
     let unused_len = unused.len();
     raised.extend(unused);
+    producers.resize(raised.len(), None);
     tolerated
         .into_iter()
         .map(|index| {
@@ -1029,6 +1095,14 @@ fn named_owner(finding: &Finding) -> Option<&str> {
 pub fn verify_write_guard(
     plan: WriteGuardPlan<'_>,
 ) -> (Option<ConfigurationCounts>, Vec<crate::finding::Finding>) {
+    maintenance_guard(plan, &mut Vec::new())
+}
+
+/// Leave policy reads with their observers so other lists can still be maintained.
+pub fn maintenance_guard(
+    plan: WriteGuardPlan<'_>,
+    reads: &mut Vec<(&'static str, Finding)>,
+) -> (Option<ConfigurationCounts>, Vec<Finding>) {
     let adoption = plan.labels().adoption();
     let (sources, _carrier_findings) = plan.labels().read(plan.root());
     let (data, _) = crate::data_citation::collect_guard(plan);
@@ -1041,7 +1115,7 @@ pub fn verify_write_guard(
         &data,
     );
 
-    verify_configuration_with_guard(plan, &cited_edges(adoption, &analysis))
+    verify_with_reads(plan, &cited_edges(adoption, &analysis), reads)
 }
 
 fn verify_assemblies(
@@ -1073,6 +1147,7 @@ fn verify_assemblies(
 fn verify_migrations(
     root: &Path,
     plan: &ExecutionPlan,
+    reads: &mut Vec<(&'static str, Finding)>,
 ) -> (Vec<(BurnList, BurnCensus)>, Vec<Finding>) {
     let mut taken = Vec::new();
     let mut findings = plan.migrations().findings().to_vec();
@@ -1084,9 +1159,12 @@ fn verify_migrations(
             plan.topology().corpus(),
             plan.topology().partition().attribution(),
         );
-        findings.extend(census_findings);
-
-        findings.extend(verify(run.list(), &census, run.declared()));
+        findings.extend(
+            verify(run.list(), &census, run.declared())
+                .into_iter()
+                .filter(|finding| crate::burn::observed_path(finding, &census_findings)),
+        );
+        reads.extend(census_findings.into_iter().map(|finding| ("burn", finding)));
 
         taken.push((run.list().clone(), census));
     }
@@ -1272,7 +1350,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
-    use super::{EmittingPolicy, allowance_row_offset, check, subject_is_tolerated};
+    use super::{allowance_row_offset, check, subject_is_tolerated};
     use crate::declaration::AbnfPattern;
     use crate::finding::{AllowanceSubject, Finding, Location, SubjectField};
     use crate::snapshot::{Allowance, OwnerRow, Pair, Rows};
@@ -1469,6 +1547,57 @@ mod tests {
             [crate::finding::Finding::TraversalFailure { .. }]
         ));
         assert_eq!(facts.parse_count(), 2);
+    }
+
+    /// The definition owner depends on the completeness of foreign consumers.
+    ///
+    /// # Panics
+    /// Panics if a missing foreign source permits a graph judgment.
+    /// ´test:unit:foreign-selection-failure-blocks-label-comparison´
+    #[test]
+    fn foreign_selection_failure_blocks_label_comparison() {
+        let root = declared_package_fixture(&[], true);
+        let plan = super::execution_plan(root.path(), crate::snapshot::configuration(root.path()));
+        let pair = Pair::singleton("ROOT", "labels.citations-local-resolve");
+        let route = plan.control_write().observation(&pair).expect("graph");
+        let failure = Finding::DataCitationAbsentFile {
+            path: "vendor/lost.toml".into(),
+            owner: "VENDOR".into(),
+            entry: "edges".into(),
+            location: crate::finding::Location::new(".linter/policy-data-citations.toml", "", 0),
+        };
+        assert!(!crate::control::allowance_route_complete(
+            &route,
+            std::iter::once(&failure)
+        ));
+    }
+
+    /// The graph retains the failure when the notice pass alone loses its source.
+    ///
+    /// # Panics
+    /// Panics if the fixture cannot be prepared or the failed read is lost.
+    /// ´test:unit:notice-read-survives-a-later-success´
+    #[test]
+    fn notice_read_survives_a_later_success() {
+        let root =
+            declared_package_fixture(&[Pair::singleton("VENDOR", "profile.tests-conform")], true);
+        let plan = super::execution_plan(root.path(), crate::snapshot::configuration(root.path()));
+        let path = root.path().join("vendor/member/src/lib.rs");
+        let bytes = fs::read(&path).expect("source");
+        let mut facts = crate::source_facts::SourceFacts::new(
+            plan.profiles().sources(),
+            plan.profiles().constant_sources(),
+        );
+        let (_, failures) = super::label_code_surface_unobserved(&plan, &mut facts, || {
+            fs::remove_file(&path).expect("interrupt read");
+            let result = super::take_planned_todo_census(root.path(), plan.profiles().sources());
+            fs::write(&path, bytes).expect("restore before citation read");
+            result
+        });
+        assert!(
+            matches!(failures.as_slice(), [crate::finding::Finding::TraversalFailure { path, .. }] if path.ends_with("lib.rs")),
+            "{failures:?}"
+        );
     }
 
     /// Declared package owners satisfy imported dependencies and select profile
@@ -1722,6 +1851,17 @@ mod tests {
             imported: None,
             inactive_prose: false,
         };
+        let mut external = finding.clone();
+        if let Finding::UnresolvedCitation { imported, .. } = &mut external {
+            *imported = Some((
+                "VENDOR".into(),
+                crate::label::Prefix::parse("VENDOR").expect("prefix"),
+            ));
+        }
+        assert_eq!(
+            super::EmittingPolicy::of(&external),
+            Some("labels.citations-imported-resolve")
+        );
         let subject = finding.allowance_subject().expect("subject");
         let pair = Pair::singleton("PROJECTA", "labels.citations-local-resolve");
         let other = Pair::singleton("PROJECTB", "labels.citations-local-resolve");
@@ -1820,9 +1960,11 @@ mod tests {
             (other.clone(), Rows::Allowances(rows)),
         ]);
         let mut seen = BTreeMap::new();
-        let mut emitting = EmittingPolicy::new(std::path::Path::new("."));
         for (finding, maximum) in &cases {
-            assert_eq!(emitting.of(finding), Some("labels.refused-patterns"));
+            assert_eq!(
+                super::EmittingPolicy::of(finding),
+                Some("labels.refused-patterns")
+            );
             for _ in 0..*maximum {
                 assert!(subject_is_tolerated(&pair, finding, &lists, &mut seen));
             }

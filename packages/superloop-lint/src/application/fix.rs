@@ -120,7 +120,33 @@ pub fn fix_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixReport {
     };
     let (outcome, mut fix_findings) = {
         let _stage = crate::observation_span!("fix.test.sweep").entered();
-        fix_profile(root, &assets, dry_run)
+        // A missing sibling can hide a second occurrence of a Python test name.
+        let mut assets = assets;
+        let total = assets.len();
+        if workspace_findings
+            .iter()
+            .any(|finding| finding.severity() == crate::finding::Severity::Failure)
+        {
+            assets.retain(|asset| !crate::python::is_python(asset.test().path()));
+        }
+        for finding in &census_findings {
+            if let Finding::TraversalFailure { path, .. } | Finding::SourceParseFailure { path, .. } =
+                finding
+                && let Some(source) = sources
+                    .iter()
+                    .find(|source| crate::pattern::display_path(source.path()) == *path)
+            {
+                assets.retain(|asset| {
+                    !crate::python::is_python(asset.test().path())
+                        || asset.test().owner() != source.owner()
+                });
+            }
+        }
+        let (mut result, diagnostics) = fix_profile(root, &assets, dry_run);
+        let skipped = total - assets.len();
+        result.covered += skipped;
+        result.refused += skipped;
+        (result, diagnostics)
     };
 
     let _stage = crate::observation_span!("fix.test.report").entered();

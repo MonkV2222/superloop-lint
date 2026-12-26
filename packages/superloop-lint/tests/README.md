@@ -10,6 +10,12 @@
 |(`test:integration:failed-python-citation-read-refuses-publication`)||A Python citation read that fails after the readiness probe prevents a success stamp.|
 |(`test:integration:non-utf8-python-file-has-a-finding`)||A non-UTF-8 Python file yields its ordinary file finding and exit 3.|
 |(`test:integration:burn-keeps-allowances-after-python-reader-failure`)||Burn keeps an affected allowance list when the reader fails after its probe.|
+|(`test:integration:failed-prose-read-preserves-the-list`)||Invalid prose cannot remove the accepted count or the reason beside it.|
+|(`test:integration:a-read-error-cannot-inherit-a-citation-allowance`)||The same citation keeps its allowance beside a failed path read.|
+|(`test:integration:a-path-reader-failure-is-local-to-the-partition`)||A partition compares its own files when another partition loses a source.|
+|(`test:integration:a-missing-reference-source-skips-comparison`)||A carrier lost after selection skips the pair and names the cause once.|
+|(`test:integration:foreign-definition-failure-blocks-append`)||A malformed dependency cannot create an allowance in the citing partition.|
+|(`test:integration:selected-census-failure-preserves-inventory`)||A transient selected census failure cannot erase a recorded inventory discrepancy.|
 |(`test:integration:python-runtime-is-evidence-beside-stable-build-identity`)|identity|Build reports retain the reader process's runtime and change only that member when the same reader protocol reports another implementation version.|
 |(`test:integration:mixed-python-readers-refuse-before-publication`)|identity|An invocation observing different Python readers refuses rather than publishing a verdict that attributes both readings to one interpreter.|
 |(`test:integration:unusable-python-readers-refuse-before-publication`)|identity|A reader missing a required capability or answering outside the protocol refuses before either build artifact is published.|
@@ -118,6 +124,22 @@
 |(`test:integration:characterizes-informational-bytes`)|harness|Each informational command refuses before dispatch over this deliberately undeclared fixture.|
 |(`test:integration:characterizes-burn-bytes`)|harness|The burn report fixes its census rows and every surrounding report byte.|
 |(`test:integration:characterizes-control-bytes`)|harness|The control response file and stdout are one frozen byte sequence.|
+|(`test:integration:an-unreadable-readme-preserves-authored-bytes`)||A malformed byte outside a matrix leaves both prose and generated rows intact.|
+|(`test:integration:a-dangling-readme-cannot-bootstrap`)||A dangling folder link cannot authorize the creation of a different file.|
+|(`test:integration:python-repairs-need-a-complete-owner-census`)||A failed owner census cannot certify a unique Python name.|
+|(`test:integration:a-matrix-needs-each-source-in-its-folder`)||A failed source census cannot turn a populated matrix into an empty one.|
+|(`test:integration:a-complete-file-keeps-its-growth-verdict`)||Growth remains visible when another selected source fails.|
+|(`test:integration:a-stale-allowance-is-independent-of-a-path-read`)||A stale allowance remains comparable after a separate carrier read fails.|
+|(`test:integration:a-carrier-kind-precedes-a-file-read`)||A binary carrier stays opaque and an absent text path has no carrier error.|
+|(`test:integration:a-policy-read-does-not-guard-a-projection`)||A path reader cannot refuse an independent matrix.|
+|(`test:integration:a-workspace-error-holds-python-edits`)||A missing member cannot certify a unique Python name.|
+|(`test:integration:a-dangling-parts-directory-is-active`)||A declared directory with a broken link cannot go dormant.|
+|(`test:integration:a-malformed-row-blocks-publication`)||A malformed manifest row cannot shorten the publication.|
+|(`test:integration:pins-wait-for-the-package-implementations`)||A broken implementation file cannot erase the trait pins.|
+|(`test:integration:a-skipped-matrix-has-no-stale-verdict`)||A partial census permits no stale matrix verdict.|
+|(`test:integration:a-failed-python-census-keeps-the-folder-rows`)||An unreadable Python sibling leaves the mixed matrix intact.|
+|(`test:integration:an-unreadable-publication-is-not-absent`)||A failed publication comparison preserves the existing publication.|
+|(`test:integration:assembly-requires-a-readable-directory-inventory`)||Dangling Markdown links leave both the part inventory and the target unresolved.|
 |(`test:integration:characterizes-projection-bytes`)|harness|Projection fixes the report and every file the writer owns.|
 |(`test:integration:the-project-command-reports-elapsed-micros`)|cli|The project command reports its wall time in the result object, matching the judging commands that decide a corpus verdict.|
 |(`test:integration:characterizes-assembly-bytes`)|harness|Assembly fixes both its report and the generated publication.|

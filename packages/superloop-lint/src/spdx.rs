@@ -87,6 +87,7 @@
 //! | [`an_identifier_is_held_to_a_syntax_and_not_to_a_list`] | spdx | The identifier text is held to the licence-expression syntax entire — disjunction, conjunction, the exception operator, parentheses and the later-version mark — and never to membership in a published list. A list check would reject the fictional expression the governing ruling was written with, and would oblige this binary to carry and version a registry that ages between releases. |
 //! | [`an_identifier_outside_the_syntax_is_refused`] | spdx | A text the syntax does not admit is refused: an empty text, an operator that is not surrounded by exactly one space, an unclosed parenthesis, a token opening with a separator, and a token ending in one. The spacing is part of the syntax because a surface admitting two spellings of one expression is a surface on which the repository has not actually fixed its licence. |
 //! | [`a_copyright_text_is_a_line_and_not_a_form`] | spdx | The copyright text is a nonempty string with no edge whitespace and no line break, and nothing further is required of it: a year and a holder are prose, and a rule that constrained them would constrain a jurisdiction rather than a syntax. |
+//! | [`spdx_read_failure_preserves_evidence`] |  | A failed read is distinct from an empty set of violations. |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -871,8 +872,9 @@ pub fn conform(
     parameters: &Parameters,
     governed: &[Governed],
     tolerated: &BTreeSet<&BytePath>,
+    errors: &mut Vec<Finding>,
 ) -> Vec<Finding> {
-    header_failures(root, parameters, governed, tolerated)
+    header_failures(root, parameters, governed, tolerated, errors)
         .into_iter()
         .map(|failure| failure.finding)
         .collect()
@@ -884,8 +886,9 @@ pub fn violating_paths<'a>(
     root: &Path,
     parameters: &Parameters,
     governed: &'a [Governed],
+    errors: &mut Vec<Finding>,
 ) -> BTreeSet<&'a BytePath> {
-    header_failures(root, parameters, governed, &BTreeSet::new())
+    header_failures(root, parameters, governed, &BTreeSet::new(), errors)
         .into_iter()
         .map(|failure| failure.path)
         .collect()
@@ -905,6 +908,7 @@ fn header_failures<'a>(
     parameters: &Parameters,
     governed: &'a [Governed],
     tolerated: &BTreeSet<&BytePath>,
+    errors: &mut Vec<Finding>,
 ) -> Vec<HeaderFailure<'a>> {
     let mut failures = Vec::new();
     let mut by_path: BTreeMap<&'a BytePath, Vec<&Governed>> = BTreeMap::new();
@@ -914,10 +918,6 @@ fn header_failures<'a>(
     }
 
     for (path, entries) in by_path {
-        if tolerated.contains(path) {
-            continue;
-        }
-
         let Some(catalogued) = leader::catalogued(path) else {
             continue;
         };
@@ -926,14 +926,16 @@ fn header_failures<'a>(
             continue;
         }
 
-        let Some(full) = under(root, path) else {
+        let Some(full) = crate::pattern::native_path(path) else {
             continue;
         };
 
-        let Ok(source) = std::fs::read(&full) else {
+        if tolerated.contains(path) || !crate::burn::regular(root, &full, errors) {
+            continue;
+        }
+        let Some(source) = crate::burn::read_bytes(root, &full, errors) else {
             continue;
         };
-
         let region = catalogued.region(&source);
 
         for entry in entries {
@@ -1150,7 +1152,13 @@ mod tests {
 
         (
             configuration,
-            conform(root, parameters, &governed, &BTreeSet::new()),
+            conform(
+                root,
+                parameters,
+                &governed,
+                &BTreeSet::new(),
+                &mut Vec::new(),
+            ),
         )
     }
 
@@ -1382,7 +1390,13 @@ mod tests {
         )]);
 
         assert_eq!(
-            conform(root.path(), &vendored, &governed, &BTreeSet::new()),
+            conform(
+                root.path(),
+                &vendored,
+                &governed,
+                &BTreeSet::new(),
+                &mut Vec::new()
+            ),
             Vec::<Finding>::new()
         );
     }
@@ -1742,7 +1756,13 @@ mod tests {
         // Unlisted, the two files fail in the two ways a row tolerates.
         let none = BTreeSet::new();
         assert_eq!(
-            codes(&conform(root.path(), &parameters, &governed, &none)),
+            codes(&conform(
+                root.path(),
+                &parameters,
+                &governed,
+                &none,
+                &mut Vec::new()
+            )),
             [
                 "spdx_missing_header",
                 "spdx_missing_header",
@@ -1755,9 +1775,30 @@ mod tests {
         let listed: BTreeSet<&BytePath> = paths.iter().take(2).collect();
 
         assert_eq!(
-            conform(root.path(), &parameters, &governed, &listed),
+            conform(
+                root.path(),
+                &parameters,
+                &governed,
+                &listed,
+                &mut Vec::new()
+            ),
             Vec::<Finding>::new()
         );
+        #[cfg(unix)]
+        {
+            // The final files exist, but resolving the directory chain exceeds the link limit.
+            let mut parent = root.path().to_path_buf();
+            for index in 0..64 {
+                let link = root.path().join(index.to_string());
+                std::os::unix::fs::symlink(&parent, &link).expect("link fixture directory");
+                parent = link;
+            }
+            let mut errors = Vec::new();
+            let held = conform(&parent, &parameters, &governed, &listed, &mut errors);
+            assert!(held.is_empty() && errors.is_empty(), "{held:?} {errors:?}");
+            let _unlisted = conform(&parent, &parameters, &governed, &none, &mut errors);
+            assert_eq!(errors.len(), 2);
+        }
     }
 
     /// The half is what selects both the set a row's name resolves in and the
@@ -1883,5 +1924,24 @@ mod tests {
                 "{text:?} is not a well-formed copyright line"
             );
         }
+    }
+    /// A failed read is distinct from an empty set of violations.
+    ///
+    /// # Panics
+    /// Panics if the fixture cannot be prepared or the read failure disappears.
+    /// ´test:unit:spdx-read-failure-preserves-evidence´
+    #[test]
+    fn spdx_read_failure_preserves_evidence() {
+        let root = tempfile::tempdir().expect("root");
+        let inaccessible = root.path().join("x".repeat(4096));
+        let paths = [path("src/absent.rs")];
+        let parameters = rust_only();
+        let (governed, _) = govern(&parameters, &accounted(&paths));
+        let mut errors = Vec::new();
+        assert!(
+            super::violating_paths(&inaccessible, &parameters, &governed, &mut errors).is_empty()
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].to_string().contains("absent.rs"));
     }
 }

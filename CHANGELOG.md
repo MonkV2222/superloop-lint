@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.36.1
+
+- `project --write` could replace a README with just a test matrix and exit successfully. Look for sudden shrinkage in `git log --stat -- "*README.md"`. Restore lost prose from the preceding revision before regenerating. Only a missing README starts from scratch. A broken Rust or Python test source also holds back its folder’s matrix.
+- A broken implementation file could make `project --write` erase trait constant pins elsewhere in the package. Check the trait’s history for lost pins. Only `impls` pins now wait for the other files. Repair the broken file before acting on a pin finding in that package.
+- `assemble --write` could omit a section named by a malformed manifest row. Compare publication history with the intended order, repair the row and regenerate. A dangling link or a file in place of the parts directory now raises an error.
+- `fix` could give two Python tests the same label after overlooking a workspace member. Check edited docstrings for duplicate names, repair the workspace and rerun the preview.
+- A failed read could add a false unresolved citation or lower a count and erase a reason, even when `burn` failed. Review `git log -p -- .linter/lists.toml` for unexpected additions, reductions or deletions. Restore mistaken edits from the preceding revision, repair the input and run `burn --audit`. Maintenance skips affected comparisons and explains why. A report with failures exits 3. A refusal exits 1.
+- A sparse checkout can still lose exceptions. For licence headers, interchange documents and file references, a listed path without a regular file counts as empty. Check deleted rows against the full checkout and restore lost reasons from history. Run `burn --write` only in a full checkout because it removes the row and its reason.
+- A broken TOML citation source could be excused as `data_citation_bad_value`. Look for `traversal_failure` or `source_parse_failure` on a previously accepted file. Repair the file, then run `burn --write` to remove the obsolete allowance.
+- `check` could silently pass unreadable files selected for file references, licence headers or interchange documents. Restore access or correct invalid text at the reported path. Unrelated repairs and publications can proceed. Check reports now retain earlier failures even if a retry succeeds. Reporting duplicate read or parse errors once can lower `failures` and `unattributed_findings`.
+
 ## 0.36.0
 
 - Imports accept labels whose used kind shares an environment name with this corpus, including extension names. Unrelated kind and reservation differences no longer block citations. A used kind with disjoint names still refuses, naming the registry, kind and both sets; add a shared environment declaration in the importing repository or use a compatible registry.

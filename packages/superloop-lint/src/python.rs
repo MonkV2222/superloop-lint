@@ -750,7 +750,7 @@ fn plan_missing_doc(
 
 pub fn tests(package: &str, path: &Path, source: &str) -> Result<Vec<TestFunction>, String> {
     let scan = run_reader(source, false).inspect_err(|error| {
-        crate::output_policy::observe_python_reader_failure(path, error);
+        crate::output_policy::observe_python_reader_failure("test census", path, error);
     })?;
     if let Some(error) = &scan.error {
         return Err(format!(

@@ -655,9 +655,20 @@ fn verify_folder_rows(
         }
 
         let readme = folder.readme();
-        let Ok(text) = fs::read_to_string(root.join(&readme)) else {
-            analysis.without_matrix += 1;
-            continue;
+        let path = root.join(&readme);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                if crate::observation::destination::absent(&path, &error) {
+                    analysis.without_matrix += 1;
+                } else {
+                    findings.push(Finding::TraversalFailure {
+                        path: crate::pattern::display_path(&readme),
+                        message: error.to_string(),
+                    });
+                }
+                continue;
+            }
         };
 
         analysis.with_readme += 1;

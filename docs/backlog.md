@@ -9,6 +9,46 @@ Beyond these releases, requests guide work on interoperability, publishing and a
 
 ## 0.37.0 — Repairs authors can apply
 
+### Bound stack use in the path matcher (M, 26 December)
+
+**Need.** The ordinary `*PATHCHAR` pattern can abort the process. On Linux x86-64, a scratch call to `AbnfPattern::admits_path` with 200-byte directory steps first overflowed at 13,072 bytes on a 2 MiB release thread and 52,394 on 8 MiB. Debug thresholds were 1,676 and 6,717 bytes respectively. Each preceding length matched.
+
+**Change.** Move repetition off the call stack in the grammar engine. Bound the work and surface any refusal to the caller.
+
+**Done when.** A tracked path or a long repetition produces a match, a mismatch or a finding without a stack overflow at these boundaries.
+
+### Keep sparse checkout omissions out of maintenance (M, 26 December)
+
+**Need.** A sparse checkout can lose a listed path and its reason.
+
+**Change.** Treat a selected index entry marked `skip-worktree` as incomplete for its owner and policy.
+
+**Done when.** A sparse checkout preserves the affected rows and a full checkout still retires genuine deletions.
+
+### Align previews, counts and read errors with the available sources (S, 26 December)
+
+**Need.** A broken sibling can make a correct `impls` pin look unwarranted in checks and previews. Totals include skipped pins and an unreadable TOML file can appear twice.
+
+**Change.** Use the writer’s package coverage in verdicts and counts, and merge matching file errors.
+
+**Done when.** An incomplete package gives no false pin verdict, counts omit skipped pins and one unreadable TOML file yields one error.
+
+### Preserve manifest failures during reach discovery (M, 26 December)
+
+**Need.** A second manifest read can fail silently and hide dependencies from layer and reach comparisons.
+
+**Change.** Reuse the manifests from owner discovery or carry read failures into both comparisons.
+
+**Done when.** A one-time manifest failure cannot manufacture a layer or reach allowance or retire one.
+
+### Require a declared burn surface before comparison (S, 26 December)
+
+**Need.** An active family with no declared surface can look empty and lose all its rows.
+
+**Change.** Carry the missing declaration into audit, append and write.
+
+**Done when.** Each mode explains the incomplete family, preserves its rows and continues independent pairs.
+
 ### Offer the repair first (M, 25 December)
 
 **Need.** A missing test label can leave recording an exception as the only suggested command.
@@ -16,14 +56,6 @@ Beyond these releases, requests guide work on interoperability, publishing and a
 **Change.** For missing or wrong test labels, show `superloop-lint fix --profile test` and its `--write` form. Direct stale indexes, matrices and constant pins to `project --write` and stale assemblies to `assemble --write`. Explain how to attach a headless mint, correct an uncatalogued or misclassified head and assign an unaccounted path before offering allowances.
 
 **Done when.** Following each suggestion clears its example without adding an exception. Empty input and missing ownership get different advice.
-
-### Keep foreign read failures out of allowance records (S, 26 December)
-
-**Need.** Owner A can cite a test in owner B's Python file. If B's census read or parse fails, `burn --append` can record A's unresolved citation as an allowance even though the graph is incomplete.
-
-**Change.** Make a label-graph pair incomplete when any owner's read or parse failure can affect its resolution.
-
-**Done when.** A's list stays unchanged after B's failed read and the result explains the skipped pair.
 
 ### Return failed reads from every library result (M, 26 December)
 

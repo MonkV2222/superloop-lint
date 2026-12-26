@@ -8,6 +8,15 @@ use std::io;
 use std::path::Path;
 use superloop_file_publication::{PublicationChange, PublicationMode};
 
+/// A missing referent does not make an existing link a bootstrap destination.
+#[must_use]
+pub fn absent(path: &Path, error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        && path
+            .symlink_metadata()
+            .is_err_and(|cause| cause.kind() == io::ErrorKind::NotFound)
+}
+
 /// Provisional destination stages for integration into command profiles.
 pub const STAGES: &[Stage] = &[
     Stage::new("publication.destination.write", Mode::Publish)
