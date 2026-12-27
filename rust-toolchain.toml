@@ -1,4 +1,4 @@
 [toolchain]
-# The shared system toolchain on the build machine renews this nightly channel.
+# Use the latest nightly with the components below.
 channel = "nightly"
 components = ["rustfmt", "clippy"]

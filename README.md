@@ -1,8 +1,14 @@
 # superloop-lint
 
-This is the `superloop-lint` repository at <https://github.com/coraxloop/superloop-lint>. It contains the linter, its `superloop-publication-profile` library, and the adopted `pulldown-cmark-to-cmark` writer. The linter checks labelled repositories and formats their Markdown. Package documentation is under `packages/`.
+[`superloop-lint`](https://github.com/coraxloop/superloop-lint) checks labels and references in a project and formats Markdown.
 
-`Cargo.toml` pins six shared crates to the public `superloop-tools-shared` v0.24.0 release commit `592b746db626348153f69a2501c2b1f3b3742ace`. This includes the dev-only `superloop-test-support` crate. The linter has no dependency on the tools source repository.
+Did a check surprise you? Have an idea or a fix? [See what to include](CONTRIBUTING.md) or [open an issue](https://github.com/coraxloop/superloop-lint/issues).
+
+Found a security fault? [Read this first](SECURITY.md).
+
+The [packages](packages/) include the linter, its `superloop-publication-profile` library and the adopted `pulldown-cmark-to-cmark` writer.
+
+`Cargo.toml` pins six shared crates to the public `superloop-tools-shared` v0.24.0 release commit `592b746db626348153f69a2501c2b1f3b3742ace`. This includes the dev-only `superloop-test-support` crate.
 
 Follow the [backlog](docs/backlog.md) for planned releases and decisions on requests.
 
@@ -20,14 +26,14 @@ SUPERLOOP_LINT_RELEASE_TAG=vX.Y.Z cargo build -p superloop-lint --release --lock
 
 The first build fetches the shared crates from the public `superloop-tools-shared` Git repository and registry crates; `--locked` does not mean offline. To use a cache, run `cargo fetch --locked` on a connected machine into the chosen Cargo home, retain its Git and registry inputs, then build with `CARGO_NET_OFFLINE=true` in that Cargo home.
 
-For an estate installation today, an administrator builds the verified tag separately in each execution domain, checks the program's `--version` JSON as above, and records the binary digest, source commit, toolchain, domain and destination in the tools' 14-key build record with `repository` set to `superloop-lint`. The administrator checks the record's digest and source against the built program and verified tag, re-resolves the tag immediately before live installation, then installs the plain `superloop-lint` name and retains the tagged copy `superloop-lint-vX.Y.Z` with its record; installed callers read that record and tagged copy. Host and node builds use their own toolchains and destinations, such as `~/.local` and `/usr/local`. (`[TOOLS-rule:buildcontracts:build-provenance]`) (`[TOOLS-rule:deployment:host-builds-from-tags]`) (`[TOOLS-rule:buildcontracts:installation]`)
+If you manage installations with [superloop-tools](https://github.com/coraxloop/superloop-tools), build the verified tag separately for each place the program runs. Use each machine's own tools and installation directory. Check `--version` as above. In the tools' 14-key build record, set `repository` to `superloop-lint` and record the binary digest, source commit, toolchain, execution environment and destination.
+
+Check the recorded digest against the binary and the source against the verified tag. Resolve the tag again immediately before installation. Install `superloop-lint` and keep `superloop-lint-vX.Y.Z` with its record. Programs that use this installation read the record and the tagged copy. (`[TOOLS-rule:buildcontracts:build-provenance]`) (`[TOOLS-rule:deployment:host-builds-from-tags]`) (`[TOOLS-rule:buildcontracts:installation]`)
 
 See [Standalone linter installation](docs/concepts/install-form.md) for the design and planned root build.
 
-Run `ci/gate.sh` from the repository root. Release qualification also compares predecessor behaviour and verifies the tools pack's cut, replay and archive acceptance.
-
-For the tracked-Markdown-only gate exception, see [Contributing](CONTRIBUTING.md). Every release runs `ci/gate.sh` at its release commit.
+See [For maintainers](CONTRIBUTING.md#for-maintainers) for the checks required for changes and releases and where to find the rules cited here.
 
 See `EXTRACTION.md` for source provenance and transformations.
 
-The linter's contracts and conformance documents are in `docs/spec/` under their original labels. The shared machine-output contract remains in the tools repository.
+The linter's contracts and conformance documents are in `docs/spec/` under their original labels. The shared machine-output contract remains in [superloop-tools](https://github.com/coraxloop/superloop-tools/blob/main/docs/spec/output.md).

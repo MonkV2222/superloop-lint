@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.37.1
+
+[Contributing](CONTRIBUTING.md) explains how to report a problem or offer a fix. [Security](SECURITY.md) explains what to report privately and how to send it. The linter behaves as it did in 0.37.0.
+
 ## 0.37.0
 
 ### Look back at your history
