@@ -17,16 +17,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::application::analyze_selected;
+use crate::application::inspect_graph;
 use crate::engine::Surface;
+use crate::finding::Finding;
 use crate::head::read_heads;
 use crate::label::Label;
 use crate::plan::ExecutionPlan;
-use crate::profile::cover;
 use crate::prose::scan_markdown;
 use crate::snapshot::EnvironmentRow;
 
@@ -90,27 +89,13 @@ impl UnpublishedLabels {
 
 /// Resolve the repository with the same carriers and owner rules as a check.
 /// Publication uses these sites rather than a second label recognizer.
-#[must_use]
-pub fn citation_targets(plan: &ExecutionPlan) -> Vec<crate::engine::ResolvedCitation> {
-    let mut facts = crate::source_facts::SourceFacts::new(
-        plan.profiles().sources(),
-        plan.profiles().constant_sources(),
-    );
-    let (census, _) = crate::census::take_planned_census_prepared(
-        plan.root(),
-        plan.profiles().sources(),
-        &mut facts,
-    );
-    let (assets, _) = cover(plan.workspace().packages(), &census);
-    let (sources, _) = plan.labels().read(plan.root());
-    analyze_selected(
-        plan,
-        &sources,
-        &crate::application::code_surface_prepared(plan, &assets, &mut facts),
-    )
-    .0
-    .resolutions()
-    .to_vec()
+///
+/// # Errors
+/// Returns the addressed failures if the resolution graph is incomplete.
+pub fn citation_targets(
+    plan: &ExecutionPlan,
+) -> Result<Vec<crate::engine::ResolvedCitation>, Vec<Finding>> {
+    Ok(inspect_graph(plan)?.analysis.resolutions().to_vec())
 }
 
 /// Versioned executable protocol for resolved citation sites; it carries no heads or prose.
@@ -142,10 +127,12 @@ pub struct ResolvedCitationSite {
 }
 
 /// Export the check's resolved sites across an executable boundary.
-#[must_use]
-pub fn citation_sites_with_plan(plan: &ExecutionPlan) -> CitationSites {
+///
+/// # Errors
+/// Returns the failed inputs before mapping the sites.
+pub fn citation_sites_with_plan(plan: &ExecutionPlan) -> Result<CitationSites, Vec<Finding>> {
     let _stage = crate::observation_span!("citation-sites.collect").entered();
-    let sites = citation_targets(plan)
+    let sites = citation_targets(plan)?
         .into_iter()
         .map(|site| {
             let label = site.target.label.to_string();
@@ -171,11 +158,11 @@ pub fn citation_sites_with_plan(plan: &ExecutionPlan) -> CitationSites {
             }
         })
         .collect();
-    CitationSites {
+    Ok(CitationSites {
         namespace: "class.linter.citation-sites",
         version: [1, 0, 0],
         sites,
-    }
+    })
 }
 
 /// One declared environment-to-kind pair.
@@ -644,12 +631,47 @@ fn write_words(out: &mut String, name: &str, words: &[String]) {
     let _ = writeln!(out, "]");
 }
 
+/// Why a registry could not be collected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportError {
+    /// The selection or registry shape is invalid.
+    Selection(String),
+    /// The selected inputs could not be read completely.
+    Reads(Vec<Finding>),
+}
+
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Selection(message) => out.write_str(message),
+            Self::Reads(errors) => crate::application::display_failures(out, errors),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
+
+impl From<String> for ExportError {
+    fn from(reason: String) -> Self {
+        Self::Selection(reason)
+    }
+}
+
+fn unavailable_owner(owner: &str) -> String {
+    format!(
+        "{owner}: unavailable for export. Select a local owner from .linter/owners.toml with --owner."
+    )
+}
+
 /// Build the registry of one locally minted owner.
 ///
 /// # Errors
 ///
 /// Refuses an unknown or imported owner.
-pub fn export_with_plan(plan: &ExecutionPlan, owner: &str) -> Result<RegistryDocument, String> {
+pub fn export_with_plan(
+    plan: &ExecutionPlan,
+    owner: &str,
+) -> Result<RegistryDocument, ExportError> {
     let observation_span = crate::observation_span!("export.collect");
     let _stage = observation_span.enter();
     let mut failure_class = crate::observation::FailureClass::Verification;
@@ -659,7 +681,7 @@ pub fn export_with_plan(plan: &ExecutionPlan, owner: &str) -> Result<RegistryDoc
             || snapshot.normalized_imports().contains_key(owner)
         {
             failure_class = crate::observation::FailureClass::Usage;
-            return Err(format!("unknown local owner: {owner}"));
+            return Err(ExportError::Selection(unavailable_owner(owner)));
         }
 
         let mut rows = collect_export_rows(plan, &[owner.to_owned()])?;
@@ -682,6 +704,9 @@ pub fn export_with_plan(plan: &ExecutionPlan, owner: &str) -> Result<RegistryDoc
             kinds,
         })
     })();
+    if matches!(&result, Err(ExportError::Reads(_))) {
+        failure_class = crate::observation::FailureClass::Reader;
+    }
     if result.is_err() {
         crate::observation::refuse(&observation_span, failure_class);
     }
@@ -692,22 +717,12 @@ pub fn export_with_plan(plan: &ExecutionPlan, owner: &str) -> Result<RegistryDoc
 fn collect_export_rows(
     plan: &ExecutionPlan,
     owners: &[String],
-) -> Result<BTreeMap<String, Vec<LabelRow>>, String> {
+) -> Result<BTreeMap<String, Vec<LabelRow>>, ExportError> {
     use crate::observation::{WorkCounter as Counter, add_work};
     let root = plan.root();
-    let mut facts = crate::source_facts::SourceFacts::new(
-        plan.profiles().sources(),
-        plan.profiles().constant_sources(),
-    );
-    let (census, _findings) =
-        crate::census::take_planned_census_prepared(root, plan.profiles().sources(), &mut facts);
-    let (assets, _findings) = cover(plan.workspace().packages(), &census);
-    let (sources, _findings) = plan.labels().read(root);
-    let (analysis, _) = analyze_selected(
-        plan,
-        &sources,
-        &crate::application::code_surface_prepared(plan, &assets, &mut facts),
-    );
+    let inspected = crate::application::inspect_surface(plan, true).map_err(ExportError::Reads)?;
+    let sources = inspected.sources;
+    let analysis = inspected.analysis;
     let mut heads = BTreeMap::new();
     for source in &sources {
         let scan = {
@@ -732,8 +747,7 @@ fn collect_export_rows(
     let mut rows = BTreeMap::new();
     for owner in owners {
         let owner_identity = plan.labels().adoption().owner_of_prefix(
-            &crate::label::Prefix::parse(owner)
-                .ok_or_else(|| format!("unknown local owner: {owner}"))?,
+            &crate::label::Prefix::parse(owner).ok_or_else(|| unavailable_owner(owner))?,
         );
         let mut labels: Vec<LabelRow> = analysis
             .graph()
@@ -743,26 +757,29 @@ fn collect_export_rows(
                     && matches!(mint.surface, Surface::Document | Surface::Code)
             })
             .map(|mint| {
-                let file = mint.location.path().to_string_lossy().into_owned();
+                let file = crate::pattern::display_path(mint.location.path());
                 let head = heads
                     .get(&(mint.location.path().to_path_buf(), mint.label.to_string()))
                     .cloned()
-                    .unwrap_or_else(|| {
-                        code_head(
-                            root,
-                            mint.location.path(),
-                            mint.location.line(),
-                            mint.label.name(),
-                        )
-                    });
-                LabelRow {
+                    .map_or_else(
+                        || {
+                            code_head(
+                                root,
+                                mint.location.path(),
+                                mint.location.line(),
+                                mint.label.name(),
+                            )
+                        },
+                        Ok,
+                    )?;
+                Ok(LabelRow {
                     label: mint.label.to_string(),
                     head,
                     kind: mint.label.kind().to_owned(),
                     file,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, ExportError>>()?;
         labels.sort_by(|left, right| left.label.cmp(&right.label));
         let mut seen = BTreeSet::new();
         let malformed: Vec<_> = labels
@@ -774,10 +791,10 @@ fn collect_export_rows(
             })
             .collect();
         if !malformed.is_empty() {
-            return Err(format!(
+            return Err(ExportError::Selection(format!(
                 "cannot export malformed registry label rows: {}",
                 malformed.join("; ")
-            ));
+            )));
         }
         rows.insert(owner.clone(), labels);
     }
@@ -791,14 +808,14 @@ fn collect_export_rows(
 pub fn export_versioned_with_plan(
     plan: &ExecutionPlan,
     owner: Option<&str>,
-) -> Result<VersionedRegistryDocument, String> {
+) -> Result<VersionedRegistryDocument, ExportError> {
     let snapshot = plan.snapshot();
     let Some(export_prefix) = snapshot.export_prefix() else {
         return owner.map_or_else(
             || {
                 let span = crate::observation_span!("export.collect");
                 crate::observation::refuse(&span, crate::observation::FailureClass::Usage);
-                Err("export prefix is required for bare export; declare export_prefix or select --owner".to_owned())
+                Err(ExportError::Selection("export prefix is required for bare export; declare export_prefix or select --owner".to_owned()))
             },
             |name| export_with_plan(plan, name).map(VersionedRegistryDocument::V1),
         );
@@ -818,20 +835,26 @@ pub fn export_versioned_with_plan(
     owners.sort();
     owners.dedup();
     if owners.is_empty() {
-        return Err("no local owners to export".to_owned());
+        return Err(ExportError::Selection(
+            "no local owners to export".to_owned(),
+        ));
     }
     for name in &owners {
         if !snapshot.owners().contains(name) || snapshot.normalized_imports().contains_key(name) {
             let span = crate::observation_span!("export.collect");
             crate::observation::refuse(&span, crate::observation::FailureClass::Usage);
-            return Err(format!("unknown local owner: {name}"));
+            return Err(ExportError::Selection(unavailable_owner(name)));
         }
     }
     let span = crate::observation_span!("export.collect");
     let _stage = span.enter();
     let rows = collect_export_rows(plan, &owners);
-    if rows.is_err() {
-        crate::observation::refuse(&span, crate::observation::FailureClass::Verification);
+    if let Err(error) = &rows {
+        let class = match error {
+            ExportError::Reads(_) => crate::observation::FailureClass::Reader,
+            ExportError::Selection(_) => crate::observation::FailureClass::Verification,
+        };
+        crate::observation::refuse(&span, class);
     }
     let mut labels: Vec<LabelRowV2> = rows?
         .into_iter()
@@ -864,22 +887,25 @@ pub fn export_versioned_with_plan(
     }))
 }
 
-fn code_head(root: &Path, file: &Path, line: usize, fallback: &str) -> String {
-    std::fs::read_to_string(root.join(file))
-        .ok()
-        .and_then(|text| {
-            text.lines()
-                .nth(line.saturating_sub(1))
-                .map(str::trim)
-                .map(str::to_owned)
-        })
+fn code_head(root: &Path, file: &Path, line: usize, fallback: &str) -> Result<String, ExportError> {
+    let text =
+        crate::observation::destination::read_text(root, &root.join(file)).map_err(|error| {
+            ExportError::Reads(vec![Finding::TraversalFailure {
+                path: crate::pattern::display_path(file),
+                message: error.to_string(),
+            }])
+        })?;
+    Ok(text
+        .lines()
+        .nth(line.saturating_sub(1))
+        .map(str::trim)
         .filter(|line| !line.is_empty())
-        .unwrap_or_else(|| fallback.to_owned())
+        .unwrap_or(fallback)
+        .to_owned())
 }
 
 fn source_commit(root: &Path) -> String {
-    let top = Command::new("git")
-        .current_dir(root)
+    let top = superloop_publication_profile::git(root)
         .args(["rev-parse", "--show-toplevel"])
         .output();
     let Ok(top) = top else {
@@ -892,8 +918,7 @@ fn source_commit(root: &Path) -> String {
     if top.canonicalize().ok() != root.canonicalize().ok() {
         return "unknown".to_owned();
     }
-    Command::new("git")
-        .current_dir(root)
+    superloop_publication_profile::git(root)
         .args(["rev-parse", "HEAD"])
         .output()
         .ok()

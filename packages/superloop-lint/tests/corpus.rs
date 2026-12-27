@@ -122,7 +122,7 @@
 //! | [`a_failing_build_check_never_stamps_success`] | cli | A completed check with findings writes a report but never a success stamp. |
 //! | [`a_nonempty_build_stamp_is_preserved_and_refused`] | cli | A stamp carrying foreign bytes is preserved and refused. |
 //! | [`incomplete_and_writing_output_pairs_are_usage_errors`] | cli | An incomplete pair and a write paired with check outputs are usage errors. |
-//! | [`an_absent_declaration_refuses_without_running_the_command`] | cli | A tree with no declaration directory refuses with an empty stdout before command dispatch and names all five required documents on stderr in their declared order. |
+//! | [`an_absent_declaration_refuses_without_running_the_command`] | cli | A tree with no declaration directory refuses before command dispatch with one addressed setup diagnostic and empty stdout. |
 //! | [`a_refused_snapshot_exits_one_with_an_empty_stdout`] | cli | A declaration that is not a snapshot refuses the command entire: the exit is the shared failure class rather than the findings class, and stdout is empty. A command that cannot read its own configuration has no standing to say anything about the corpus, so it says nothing rather than reporting a verdict it could not have formed. |
 //! | [`a_dependent_policy_without_label_prerequisites_refuses_loudly`] | cli | A profile activated without the label calculus it reads refuses every command before dispatch. The shared configuration-failure surface keeps stdout empty and names the missing same-owner label prerequisite on stderr, so an incomplete declaration cannot silently run a partial policy. |
 //! | [`a_parsed_snapshot_that_disagrees_is_judged_rather_than_refused`] | cli | A snapshot whose declaration is complete but whose partition disagrees with the tree is judged rather than refused: the run happens, the object is complete, and the exit is the findings class with the unaccounted path named in the report. |
@@ -376,6 +376,57 @@ fn plain_burn_report_does_not_require_python() {
 /// ´test:integration:export-refuses-a-one-time-census-reader-failure´
 #[test]
 fn export_refuses_a_one_time_census_reader_failure() {
+    use superloop_lint as lint;
+    fn accepts_error<T: std::error::Error>() {}
+    let empty = tempfile::tempdir().expect("unconfigured root");
+    assert!(matches!(
+        lint::harvest_citations(empty.path()),
+        Err(lint::ReadError::Plan(_))
+    ));
+    accepts_error::<lint::ReadError>();
+    accepts_error::<lint::ExportError>();
+    let prose = comparison_fixture();
+    let plan =
+        lint::ExecutionPlan::compile(prose.path(), configuration(prose.path())).expect("plan");
+    assert!(lint::harvest_citations_with_plan(&plan).is_ok());
+    fs::remove_file(prose.path().join("README.md")).expect("interrupt carrier");
+    for reads in [
+        lint::shape_with_plan(&plan).err(),
+        lint::harvest_citations_with_plan(&plan).err(),
+        lint::report_with_plan(&plan, None, 2).err(),
+        lint::coverage_with_plan(&plan, 2).err(),
+        lint::citation_sites_with_plan(&plan).err(),
+        lint::citation_targets(&plan).err(),
+    ] {
+        let failures = reads.expect("missing carrier");
+        assert!(
+            matches!(failures.as_slice(), [lint::Finding::TraversalFailure { path, message }]
+            if path == "README.md" && !message.is_empty()),
+            "{failures:?}"
+        );
+    }
+    write(prose.path(), "README.md", "An unmatched `run.\n");
+    assert!(lint::shape_with_plan(&plan).is_ok());
+    let (exit, partial) = run(&["report"], prose.path());
+    assert_eq!(
+        exit,
+        Some(1),
+        "syntax failures must refuse before publication"
+    );
+    assert!(partial.is_null(), "{partial}");
+    assert!(matches!(
+        lint::report_with_plan(&plan, None, 2).err().as_deref(),
+        Some([lint::Finding::UnpairedBacktick { .. }])
+    ));
+    assert!(matches!(
+        lint::export_with_plan(&plan, "UNKNOWN"),
+        Err(lint::ExportError::Selection(_))
+    ));
+    assert!(matches!(
+        lint::export_with_plan(&plan, "EXAMPLE"),
+        Err(lint::ExportError::Reads(_))
+    ));
+
     let root = python_fixture();
     let reader = runtime_reader();
     let out = reader.path().join("export.toml");
@@ -392,6 +443,102 @@ fn export_refuses_a_one_time_census_reader_failure() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(!out.exists(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("fixture second read failed"));
+
+    let python = comparison_fixture();
+    write(
+        python.path(),
+        "tests/test_lost.py",
+        "def test_lost(): pass\n",
+    );
+    track(python.path());
+    fs::remove_file(python.path().join("tests/test_lost.py")).expect("omit tracked Python test");
+    for command in ["report", "coverage", "citation-sites", "export"] {
+        failed_answer(python.path(), command, None);
+    }
+    let missing = comparison_fixture();
+    fs::remove_file(missing.path().join("README.md")).expect("remove tracked prose");
+    let broken = comparison_fixture();
+    fs::write(broken.path().join(".git/index"), b"broken index").expect("damage index");
+    verify_inventories(broken.path());
+    for corpus in [&broken, &missing] {
+        for command in ["shape", "report", "coverage", "citation-sites", "export"] {
+            failed_answer(corpus.path(), command, None);
+        }
+    }
+    for command in ["report", "coverage", "citation-sites", "export"] {
+        failed_answer(root.path(), command, Some("fixture second read failed"));
+    }
+}
+
+fn verify_inventories(broken: &Path) {
+    let empty = comparison_fixture();
+    fs::remove_file(empty.path().join(".git/index")).expect("omit index");
+    for command in ["shape", "report", "coverage", "citation-sites", "export"] {
+        failed_answer(empty.path(), command, None);
+    }
+    for args in [
+        &["project"][..],
+        &["fix", "--profile", "test"],
+        &["fix", "--profile", "todo"],
+        &["burn"],
+        &["assemble"],
+    ] {
+        assert_ne!(run(args, empty.path()).0, Some(0), "{args:?}");
+        let (exit, report) = run(args, broken);
+        assert_ne!(exit, Some(0), "{args:?} {report}");
+        assert!(report.to_string().contains("ls-files"), "{report}");
+    }
+}
+
+fn failed_answer(root: &Path, command: &str, reason: Option<&str>) {
+    // Interrupt the first census after the runtime probe, with subsequent reads available.
+    let reader = runtime_reader();
+    let mut invocation = reader_command(reader.path());
+    if reason.is_some() {
+        invocation
+            .env("FIXTURE_PYTHON_VERSION", "9.8.7-final0")
+            .env("FIXTURE_PYTHON_FAIL_ONLY_AT", "3")
+            .env("FIXTURE_PYTHON_COUNTER", reader.path().join("counter"));
+    }
+    invocation.args([command, "--root"]).arg(root);
+    let registry = reader.path().join("saved.toml");
+    let report = reader.path().join("report.json");
+    let stamp = reader.path().join("stamp");
+    for saved in [&registry, &report, &stamp] {
+        fs::write(saved, "previous").expect("old result");
+    }
+    if command == "export" {
+        invocation
+            .args([
+                "--owner",
+                if reason.is_some() {
+                    "PROJECTA"
+                } else {
+                    "EXAMPLE"
+                },
+                "--out",
+            ])
+            .arg(&registry);
+    }
+    if command == "export" {
+        invocation
+            .arg("--write-report")
+            .arg(&report)
+            .arg("--write-stamp")
+            .arg(&stamp);
+    }
+    let failed = invocation.output().expect("one-time failure");
+    assert_eq!(failed.status.code(), Some(1), "{command}: {failed:?}");
+    assert_eq!(failed.stdout, b"");
+    if let Some(reason) = reason {
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains(reason),
+            "{failed:?}"
+        );
+    }
+    for saved in [&registry, &report, &stamp] {
+        assert_eq!(fs::read_to_string(saved).expect("old result"), "previous");
+    }
 }
 
 /// A Python citation read that fails after the readiness probe prevents a success stamp.
@@ -610,6 +757,33 @@ fn failed_prose_read_preserves_the_list() {
     assert!(String::from_utf8_lossy(&failed.stdout).contains("docs/note.md"));
     write(root.path(), "docs/note.md", "See § 12.3 for details.\n");
     assert_eq!(run("--write").status.code(), Some(0));
+
+    fs::remove_file(
+        root.path()
+            .join(".linter/policy-legacy-section-references.toml"),
+    )
+    .expect("withdraw the surface");
+    for mode in ["--audit", "--append", "--write"] {
+        let result = run(mode);
+        assert_eq!(result.status.code(), Some(3), "{result:?}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).expect("report");
+        assert_eq!(
+            report["targets"][0]["coverage"], "evaluation_failed",
+            "{report}"
+        );
+        assert!(report.to_string().contains("legacy.section-references"));
+        assert_eq!(fs::read(&lists).expect("preserved"), before);
+    }
+    let independent = maintain_pair(
+        root.path(),
+        "--audit",
+        "EXAMPLE",
+        "labels.mints-well-formed",
+    );
+    assert_eq!(
+        independent["targets"][0]["coverage"], "complete",
+        "{independent}"
+    );
 }
 
 fn comparison_fixture() -> tempfile::TempDir {
@@ -703,6 +877,53 @@ fn a_path_reader_failure_is_local_to_the_partition() {
         "references.file-paths-absent",
     );
     assert_eq!(report["targets"][0]["coverage"], "complete", "{report}");
+
+    let root = comparison_fixture();
+    let policy = "references.file-paths-absent";
+    let _baseline = maintain_pair(root.path(), "--append", "EXAMPLE", policy);
+    let lists = root.path().join(".linter/lists.toml");
+    let original = fs::read_to_string(&lists).expect("recorded path");
+    assert!(original.contains("note.toml"));
+    let held = original.replace("maximum = 1", "maximum = 1, kept = \"manual\"");
+    fs::write(&lists, &held).expect("reason");
+    assert!(
+        Command::new("git")
+            .current_dir(root.path())
+            .args(["update-index", "--skip-worktree", "note.toml"])
+            .status()
+            .expect("mark sparse")
+            .success()
+    );
+    let available = maintain_pair(root.path(), "--audit", "EXAMPLE", policy);
+    assert_eq!(available["targets"][0]["coverage"], "complete");
+    fs::remove_file(root.path().join("note.toml")).expect("omit");
+    for mode in ["--audit", "--append", "--write"] {
+        let report = maintain_pair(root.path(), mode, "EXAMPLE", policy);
+        assert_eq!(
+            report["targets"][0]["coverage"], "evaluation_failed",
+            "{report}"
+        );
+        assert!(report.to_string().contains("git sparse-checkout disable"));
+        assert!(
+            report
+                .to_string()
+                .contains("git update-index --no-skip-worktree")
+        );
+        assert_eq!(fs::read_to_string(&lists).expect("rows"), held);
+    }
+    let independent = maintain_pair(root.path(), "--audit", "PROJECTA", policy);
+    assert_eq!(independent["targets"][0]["coverage"], "complete");
+    assert!(
+        Command::new("git")
+            .current_dir(root.path())
+            .args(["update-index", "--no-skip-worktree", "note.toml"])
+            .status()
+            .expect("clear sparse mark")
+            .success()
+    );
+    let deleted = maintain_pair(root.path(), "--write", "EXAMPLE", policy);
+    assert_eq!(deleted["targets"][0]["coverage"], "complete");
+    assert!(!fs::read_to_string(lists).expect("rows").contains("manual"));
 }
 
 /// A carrier lost after selection skips the pair and names the cause once.
@@ -2026,6 +2247,7 @@ fn python_candidate_rejection_preserves_site_outcomes_and_continues() {
             .iter()
             .find(|finding| finding["asset"] == "test_repairable")
             .expect("repairable site finding");
+        assert_eq!(repairable["repair"]["kind"], "none");
         assert_eq!(repairable["code"], "unfixable_standard_place");
         assert!(
             repairable["reason"].as_str().is_some_and(|reason| reason
@@ -2100,7 +2322,7 @@ fn new_form_import_guards_refuse_conflicting_rows() {
             "export prefix",
             "root_owner =",
             "export_prefix = \"BAD--PREFIX\"\nroot_owner =",
-            "invalid export prefix",
+            "Invalid export prefix BAD--PREFIX. Use LIB2-DOCS",
         ),
         (
             "registry path",
@@ -2112,7 +2334,7 @@ fn new_form_import_guards_refuse_conflicting_rows() {
             "import prefix",
             standard,
             "registry = \".linter/imports/project-a.toml\", prefix = \"BAD--PREFIX\"",
-            "invalid import prefix",
+            "invalid import prefix BAD--PREFIX. Use LIB2-DOCS",
         ),
         (
             "partition",
@@ -2303,7 +2525,7 @@ fn retired_fingerprint_row_refuses_check_and_maintenance() {
         assert!(message.contains(".linter/lists.toml"), "{message}");
         assert!(
             message.contains(
-                "delete all listed rows, then run superloop-lint burn --append and review the diff"
+                "remove the listed rows, then run superloop-lint burn --audit for the named owner and policy and repair the reported findings"
             ),
             "{message}"
         );
@@ -2505,7 +2727,7 @@ fn prefixed_registry_import_resolves_renamed_and_overridden_citations() {
     let loaded = configuration(root.path());
     let plan = ExecutionPlan::compile(root.path(), loaded).expect("consumer plan");
     assert_eq!(plan.snapshot().normalized_imports().len(), 2);
-    let sites = superloop_lint::citation_targets(&plan);
+    let sites = superloop_lint::citation_targets(&plan).expect("complete sites");
     assert!(sites.iter().any(|site| site.target.owner.as_str() == "DOCS"
         && site.target.label.to_string() == "sec:fixture:one"));
     assert!(
@@ -2540,6 +2762,44 @@ fn prefixed_registry_import_resolves_renamed_and_overridden_citations() {
         &finding.finding,
         Finding::UnreachedImport { cited_owner, .. } if cited_owner == "DOCS"
     )));
+    check_missing_citation_data(root.path());
+}
+
+fn check_missing_citation_data(root: &Path) {
+    fs::remove_file(root.join("packages/demo/docs/edges.toml")).expect("omit citation input");
+    track(root);
+    let incomplete = ExecutionPlan::compile(root, configuration(root)).expect("new plan");
+    let (_, guard) = superloop_lint::verify_write_guard(incomplete.write_guard());
+    assert!(
+        guard.iter().any(|finding| matches!(
+            finding,
+            superloop_lint::Finding::DataCitationAbsentFile { .. }
+        )),
+        "{guard:?}"
+    );
+    for result in [
+        superloop_lint::report_with_plan(&incomplete, None, 1).err(),
+        superloop_lint::coverage_with_plan(&incomplete, 1).err(),
+        superloop_lint::citation_sites_with_plan(&incomplete).err(),
+        superloop_lint::citation_targets(&incomplete).err(),
+    ] {
+        let missing = result.expect("missing citation data");
+        assert!(
+            missing.iter().any(|finding| matches!(
+                finding,
+                superloop_lint::Finding::DataCitationAbsentFile { .. }
+            )),
+            "{missing:?}"
+        );
+    }
+    let registry =
+        superloop_lint::export_with_plan(&incomplete, "DEMO").expect("independent export");
+    assert!(
+        registry
+            .labels
+            .iter()
+            .any(|entry| entry.label == "sec:demo:note")
+    );
 }
 
 /// Bare unprefixed export, imported or unknown selections, and an invalid rename refuse without an output or partial plan.
@@ -2732,7 +2992,10 @@ fn an_export_refuses_an_unknown_owner() {
     assert_eq!(result.status.code(), Some(1));
     assert_eq!(result.stdout, b"");
     assert!(!out.exists());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("unknown local owner: UNSEEN"));
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("UNSEEN: unavailable for export. Select a local owner")
+    );
 }
 
 /// Export refuses a bad configuration before writing and reports an output failure by its path.
@@ -2756,7 +3019,7 @@ fn export_refuses_bad_configuration_and_output_path() {
     assert_eq!(absent.status.code(), Some(1));
     assert_eq!(absent.stdout, b"");
     assert!(!out.exists());
-    assert!(String::from_utf8_lossy(&absent.stderr).contains("owners.toml"));
+    assert!(String::from_utf8_lossy(&absent.stderr).contains("check --help"));
 
     ensure_fixture_surface(root.path());
     track(root.path());
@@ -2837,8 +3100,7 @@ fn an_imported_citation_resolves_through_a_registry() {
     assert_eq!(analysis.mints(), 1);
     assert_eq!(analysis.code_mints(), 0);
     let (_counts, layers) = verify_layers(
-        root.path(),
-        plan.workspace().packages(),
+        plan.workspace(),
         plan.labels().adoption(),
         &analysis,
         plan.snapshot().may_cite(),
@@ -2863,8 +3125,7 @@ fn an_imported_citation_resolves_through_a_registry() {
         &CodeSurface::default(),
     );
     let (_counts, layers) = verify_layers(
-        root.path(),
-        changed_plan.workspace().packages(),
+        changed_plan.workspace(),
         changed_plan.labels().adoption(),
         &analysis,
         changed_plan.snapshot().may_cite(),
@@ -3601,14 +3862,107 @@ fn import_hint_fixture() -> tempfile::TempDir {
     root
 }
 
+fn assert_wrong_test_citation() {
+    let root = import_hint_fixture();
+    let test_path = "crates/units/src/lib.rs";
+    let prose = "crates/units/README.md";
+    let written = "test:unit:unrelated-spelling";
+    let citation = format!("(`{written}`)");
+    let test = format!(
+        "/// A statement.\n/// \u{b4}{written}\u{b4}\n#[test]\nfn measures_exactly() {{}}\n"
+    );
+    write(root.path(), test_path, &test);
+    write(root.path(), prose, &citation);
+    track(root.path());
+    write(root.path(), "README.md", "Root prose.\n");
+    let (_, inactive) = run(&["check"], root.path());
+    let miss = |report: &serde_json::Value| {
+        report["findings"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| {
+                row["code"] == "unresolved_citation"
+                    && row["message"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("unrelated-spelling"))
+            })
+            .cloned()
+            .expect("addressed miss")
+    };
+    let row = miss(&inactive);
+    assert!(row["message"].as_str().is_some_and(
+        |text| text.contains("measures_exactly") && text.contains("crates/units/src/lib.rs:2")
+    ));
+    assert!(
+        row["repair"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("(`test:unit:measures-exactly`)"))
+    );
+    let (_, graph) = run(&["report"], root.path());
+    assert_eq!(
+        miss(&serde_json::json!({"findings":graph["dangling"]})),
+        row
+    );
+    write(
+        root.path(),
+        test_path,
+        &format!(
+            "{test}\n{}",
+            test.replace("measures_exactly", "measures_twice")
+        ),
+    );
+    let (_, ambiguous) = run(&["check"], root.path());
+    assert!(
+        miss(&ambiguous)["message"].as_str().is_some_and(
+            |text| text.contains("Several tests") && !text.contains("measures-exactly")
+        )
+    );
+    write(root.path(), test_path, &test);
+    write(root.path(), prose, "Units.\n");
+    write(
+        root.path(),
+        "crates/reader/README.md",
+        &format!("(`[UNITS-{written}]`)"),
+    );
+    write(
+        root.path(),
+        "crates/reader/Cargo.toml",
+        "[package]\nname = \"consumer\"\n[dependencies]\nquantity = { path = \"../units\" }\n",
+    );
+    track(root.path());
+    let (_, qualified) = run(&["check"], root.path());
+    assert!(
+        miss(&qualified)["repair"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("(`[UNITS-test:unit:measures-exactly]`)"))
+    );
+    write(root.path(), prose, "(`test:unit:measures-exactly`)\n");
+    write(
+        root.path(),
+        "crates/reader/README.md",
+        "(`[UNITS-test:unit:measures-exactly]`)\n",
+    );
+    let (_, fixed) = run(&["check"], root.path());
+    assert!(
+        fixed["findings"]
+            .as_array()
+            .expect("check")
+            .iter()
+            .all(|finding| finding["code"] != "unresolved_citation"),
+        "{fixed}"
+    );
+}
+
 fn assert_binary_import_hints() {
+    assert_wrong_test_citation();
     let root = import_hint_fixture();
     let (code, report) = run(&["check"], root.path());
     assert_eq!(code, Some(3), "{report}");
     let finding = &report["findings"][0];
     assert_eq!(finding["code"], "unresolved_citation_blocked_import");
     assert!(finding["message"].as_str().is_some_and(|message| message.starts_with(
-        "README.md:1:2: citation of sec:units:measure-conversion resolves nowhere in owner PROJECTA; owner UNITS mints it, but root prose cannot import a member owner's private premise; use a prose reference, a root-owned label, or a declared reach edge where the manifest carries the dependency and the citation is admitted by the root-prose policy"
+        "README.md:1:2: PROJECTA cannot cite sec:units:measure-conversion in UNITS. Root prose cannot import a member owner's private premise"
     ) && !message.contains("burn --append")));
     let (_, graph) = run(&["report"], root.path());
     assert!(finding["message"].as_str().is_some_and(|message| {
@@ -3629,7 +3983,7 @@ fn assert_binary_import_hints() {
     );
     let (_, root_reach) = run(&["check"], root.path());
     assert!(root_reach["findings"][0]["message"].as_str().is_some_and(|message| message.starts_with(
-        "README.md:1:2: citation of sec:units:measure-conversion resolves nowhere in owner PROJECTA; owner UNITS mints it, but root prose cannot import a member owner's private premise; use a prose reference, a root-owned label, or a declared reach edge where the manifest carries the dependency and the citation is admitted by the root-prose policy"
+        "README.md:1:2: PROJECTA cannot cite sec:units:measure-conversion in UNITS. Root prose cannot import a member owner's private premise"
     ) && !message.contains("burn --append")));
     write(root.path(), ".linter/owners.toml", &owners);
     write(root.path(), "README.md", "Root policy.\n");
@@ -3645,7 +3999,7 @@ fn assert_binary_import_hints() {
         "unresolved_citation_blocked_import"
     );
     assert!(unreachable["findings"][0]["message"].as_str().is_some_and(|message| message.starts_with(
-        "crates/reader/README.md:1:2: citation of sec:units:measure-conversion resolves nowhere in owner READER; owner UNITS mints it, but the citing owner does not reach the minting owner; use a prose reference, a root-owned label, or a declared reach edge where the manifest carries the dependency and the citation is admitted by the root-prose policy"
+        "crates/reader/README.md:1:2: READER cannot cite sec:units:measure-conversion in UNITS. The citing owner does not reach the minting owner"
     ) && !message.contains("burn --append")));
     write(
         root.path(),
@@ -3889,6 +4243,64 @@ fn an_outline_and_its_document_track_both_ways() {
 /// ´test:integration:the-report-command-describes-the-graph-without-judging-it´
 #[test]
 fn the_report_command_describes_the_graph_without_judging_it() {
+    let package = comparison_fixture();
+    let package_table = "[package]\nname = \"example\"\nversion = \"0.1.0\"\n";
+    for suffix in ["", "[workspace]\n", "[workspace]\nmembers = []\n"] {
+        write(
+            package.path(),
+            "Cargo.toml",
+            &format!("{package_table}{suffix}"),
+        );
+        track(package.path());
+        let (_, diagnostic) = run(&["check"], package.path());
+        assert!(
+            !diagnostic.to_string().contains("traversal_failure"),
+            "{diagnostic}"
+        );
+        let compiled = plan(package.path());
+        assert!(
+            compiled
+                .workspace()
+                .packages()
+                .iter()
+                .any(|package| package.directory().as_os_str().is_empty()),
+            "{suffix}"
+        );
+        assert!(
+            superloop_lint::report_with_plan(&compiled, None, 1).is_ok(),
+            "{suffix}"
+        );
+        assert!(
+            superloop_lint::coverage_with_plan(&compiled, 1).is_ok(),
+            "{suffix}"
+        );
+        assert!(
+            superloop_lint::citation_sites_with_plan(&compiled).is_ok(),
+            "{suffix}"
+        );
+    }
+    write(
+        package.path(),
+        "Cargo.toml",
+        &format!("{package_table}[workspace]\nmembers = [\".\"]\n"),
+    );
+    let (_, checked) = run(&["check"], package.path());
+    assert!(
+        !checked.to_string().contains("traversal_failure"),
+        "{checked}"
+    );
+    for malformed in ["[package", "[workspace]\nmembers = [\"missing\"]\n"] {
+        write(package.path(), "Cargo.toml", malformed);
+        let compiled = plan(package.path());
+        assert!(superloop_lint::report_with_plan(&compiled, None, 1).is_err());
+        assert!(superloop_lint::shape_with_plan(&compiled).is_ok());
+    }
+
+    fs::remove_file(package.path().join("Cargo.toml")).expect("omit tracked root manifest");
+    let missing_root = plan(package.path());
+    assert!(superloop_lint::report_with_plan(&missing_root, None, 1).is_err());
+    assert!(superloop_lint::shape_with_plan(&missing_root).is_ok());
+
     let root = tempfile::tempdir().expect("temporary directory");
     write(
         root.path(),
@@ -3984,7 +4396,8 @@ fn a_small_declared_graph_reports_totals_orphans_dangles_and_hubs() {
     track(root.path());
     ensure_fixture_surface(root.path());
 
-    let report = superloop_lint::report(root.path(), None, superloop_lint::DEFAULT_HUBS);
+    let report = superloop_lint::report(root.path(), None, superloop_lint::DEFAULT_HUBS)
+        .expect("complete inspection");
 
     assert_eq!(report.summary.mints, 5, "the five heads the fixture writes");
     assert_eq!(
@@ -4027,6 +4440,61 @@ fn a_small_declared_graph_reports_totals_orphans_dangles_and_hubs() {
     }
 }
 
+fn verify_mixed_publications(root: &Path) {
+    let file = root.join(".linter/policy-assembly-publications.toml");
+    let held = fs::read_to_string(&file).expect("publication");
+    let second = held
+        .lines()
+        .last()
+        .expect("row")
+        .replace("spec =", "extra =")
+        .replace(SPEC_TARGET, "packages/project-b/docs/extra.md");
+    fs::write(&file, format!("{held}\n{second}\n")).expect("second target");
+    for command in ["check", "assemble"] {
+        let (_, report) = run(&[command], root);
+        let rows: Vec<_> = report["findings"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .filter(|row| row["code"] == "stale_assembly")
+            .collect();
+        assert_eq!(rows.len(), 2, "{report}");
+        for row in rows {
+            assert_eq!(row["repair"]["kind"], "edit", "{row}");
+            assert!(
+                row["message"]
+                    .as_str()
+                    .expect("message")
+                    .contains("all stale"),
+                "{row}"
+            );
+        }
+    }
+    fs::write(file, held).expect("restore");
+}
+
+/// A configuration refusal takes precedence over a missing target's command.
+fn verify_assembly_admission(root: &Path) {
+    write(root, "unassigned.md", "Undeclared.");
+    track(root);
+    let (_, blocked) = run(&["check"], root);
+    let stale = blocked["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|row| row["code"] == "stale_assembly")
+        .expect("missing publication");
+    assert_eq!(stale["repair"]["kind"], "edit", "{blocked}");
+    let advice = stale["message"].as_str().expect("instruction");
+    assert!(advice.contains("First repair"), "{blocked}");
+    let (_, preview) = run(&["assemble"], root);
+    assert!(preview.to_string().contains("Run check first"), "{preview}");
+    assert_eq!(run(&["assemble", "--write"], root).0, Some(1));
+    assert!(!root.join(SPEC_TARGET).exists());
+    fs::remove_file(root.join("unassigned.md")).expect("remove stray");
+    track(root);
+}
+
 /// The assemble and check commands agree through the whole cycle: unpublished
 /// parts are stale and the check mode writes nothing, writing settles them in
 /// the manifest's order, editing a part stales the publication again,
@@ -4061,9 +4529,11 @@ fn an_assembled_publication_stales_when_a_part_changes() {
         "and the check mode wrote nothing"
     );
 
-    let (code, written) = run(&["assemble", "--write"], root.path());
-
-    assert_eq!(code, Some(0), "writing settles it: {written}");
+    verify_assembly_admission(root.path());
+    let repair = &before["findings"][0]["repair"];
+    assert_eq!(repair["kind"], "command");
+    let written = follow(repair, "argv");
+    assert_eq!(written["findings"], serde_json::json!([]));
     assert_eq!(written["assemblies"][0]["written"], true);
 
     let published = fs::read_to_string(root.path().join(SPEC_TARGET)).expect("the publication");
@@ -4088,6 +4558,25 @@ fn an_assembled_publication_stales_when_a_part_changes() {
     assert_eq!(fresh["assembly"]["dormant"], 0);
     assert_eq!(fresh["assembly"]["parts"], 2);
 
+    write(root.path(), SPEC_TARGET, "corrected by hand");
+    let (_, hand) = run(&["check"], root.path());
+    let advice = &hand["findings"][0];
+    assert_eq!(advice["repair"]["kind"], "edit", "{hand}");
+    assert!(
+        advice["message"]
+            .as_str()
+            .expect("message")
+            .contains(SPEC_PARTS)
+    );
+    assert!(
+        advice["message"]
+            .as_str()
+            .expect("message")
+            .contains(SPEC_TARGET)
+    );
+
+    verify_mixed_publications(root.path());
+
     // Editing a part stales the publication, and the check is where it shows.
     write(
         root.path(),
@@ -4104,6 +4593,8 @@ fn an_assembled_publication_stales_when_a_part_changes() {
     );
     assert_eq!(stale["findings"][0]["code"], "stale_assembly");
     assert_eq!(stale["findings"][0]["target"], SPEC_TARGET);
+    assert_eq!(stale["findings"][0]["repair"]["kind"], "edit");
+    assert!(stale["findings"][0]["repair"].get("argv").is_none());
 
     let (code, repaired) = run(&["assemble", "--write"], root.path());
 
@@ -4162,6 +4653,7 @@ fn an_unlisted_part_is_reported_rather_than_dropped() {
         &format!("{SPEC_PARTS}/assembly.md"),
         &spec_manifest("| ``alpha.md`` |"),
     );
+    track(root.path());
 
     let (code, report) = run(&["assemble"], root.path());
 
@@ -4721,6 +5213,43 @@ fn the_check_command_exits_nonzero_on_findings() {
 
 /// Build a two-package fixture workspace exercising all three areas.
 ///
+fn protect_member_lists() {
+    let dir = tempfile::tempdir().expect("globbed workspace");
+    let root = dir.path();
+    fixture_workspace(root);
+    track(root);
+    declare_fixture_profile(root, "profile.tests-conform");
+    let (_, initial) = run(&["burn", "--append"], root);
+    assert_eq!(initial["failures"], 0, "{initial}");
+    let manifest = root.join("Cargo.toml");
+    let old = fs::read_to_string(&manifest).expect("workspace");
+    fs::write(&manifest, old.replace("packages/demo", "packages/*")).expect("glob");
+    assert!(
+        Command::new("git")
+            .current_dir(root)
+            .args(["add", "Cargo.toml"])
+            .status()
+            .expect("stage")
+            .success()
+    );
+    checkpoint(root);
+    let lists = root.join(".linter/lists.toml");
+    let before = fs::read(&lists).expect("allowances");
+    fs::remove_file(root.join("packages/demo/Cargo.toml")).expect("lose member");
+    let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+        .args(["burn", "--write", "--root"])
+        .arg(root)
+        .output()
+        .expect("burn");
+    let messages = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(messages.contains("packages/demo/Cargo.toml"), "{messages}");
+    assert_eq!(fs::read(lists).expect("unchanged lists"), before);
+}
+
 /// One test of each area is unlabelled, one already carries a correct label,
 /// and one carries a stale one, so a sweep must insert twice, repair once, and
 /// leave one alone.
@@ -4750,6 +5279,57 @@ fn fixture_workspace(root: &Path) {
         "packages/demo/tests/end_to_end.rs",
         "/// \u{b4}test:integration:already-right\u{b4}\n#[test]\nfn already_right() {}\n",
     );
+}
+
+fn checkpoint(root: &Path) {
+    assert!(
+        Command::new("git")
+            .current_dir(root)
+            .args(["init", "-q"])
+            .status()
+            .expect("initialise disposable Git repository")
+            .success()
+    );
+    fs::write(root.join(".git/info/exclude"), ".linter/\n")
+        .expect("exclude declarations from the code-only fixture");
+    for args in [
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.org",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()
+                .expect("clean fixture")
+                .success()
+        );
+    }
+}
+
+fn follow(repair: &serde_json::Value, field: &str) -> serde_json::Value {
+    let mut words = repair[field]
+        .as_array()
+        .expect("executable repair")
+        .iter()
+        .map(|word| word.as_str().expect("literal argument"));
+    assert_eq!(words.next(), Some("superloop-lint"));
+    let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+        .args(words)
+        .output()
+        .expect("execute repair");
+    assert!(!output.stdout.is_empty(), "{repair} {field} {output:?}");
+    assert!(matches!(output.status.code(), Some(0 | 3)), "{output:?}");
+    serde_json::from_slice(&output.stdout).expect("command report")
 }
 
 /// Run the linter binary and return its exit code and parsed stdout.
@@ -4793,6 +5373,54 @@ fn declare_fixture_profile(root: &Path, policy: &str) {
     );
 }
 
+fn assert_relative_previews(directory: &tempfile::TempDir, root: &Path) {
+    for (cwd, input) in [(root, "."), (directory.path(), "-reader's copy")] {
+        let diagnostic = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .current_dir(cwd)
+            .args(["check", &format!("--root={input}")])
+            .output()
+            .expect("relative check");
+        let report: serde_json::Value =
+            serde_json::from_slice(&diagnostic.stdout).expect("relative report");
+        let words = report["findings"][0]["repair"]["preview_argv"]
+            .as_array()
+            .expect("preview")
+            .iter()
+            .map(|word| word.as_str().expect("argument"))
+            .collect::<Vec<_>>();
+        let mut expected = vec!["superloop-lint", "fix"];
+        if input != "." {
+            expected.push("--root=-reader's copy");
+        }
+        expected.extend(["--profile", "test"]);
+        assert_eq!(words, expected);
+        let message = report["findings"][0]["message"]
+            .as_str()
+            .expect("shell instruction");
+        let (shell, _) = message
+            .split_once("Preview with ")
+            .expect("preview command")
+            .1
+            .split_once(" and apply")
+            .expect("end of command");
+        let executable = std::path::Path::new(env!("CARGO_BIN_EXE_superloop-lint"));
+        let mut search = vec![executable.parent().expect("binary directory").to_path_buf()];
+        search.extend(std::env::split_paths(
+            &std::env::var_os("PATH").expect("search path"),
+        ));
+        let preview = Command::new("sh")
+            .current_dir(cwd)
+            .env("PATH", std::env::join_paths(search).expect("shell path"))
+            .args(["-c", shell])
+            .output()
+            .expect("relative preview");
+        assert!(preview.status.success(), "{preview:?}");
+        let rendered: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("fix");
+        assert_eq!(rendered["dry_run"], true);
+        assert_eq!(rendered["inserted"], 1);
+    }
+}
+
 /// Check, sweep, and check again leaves a tree clean and settled: the first
 /// check counts what is missing, wrong and already right; the sweep inserts,
 /// repairs and leaves alone exactly those; the second check passes; the author's
@@ -4803,12 +5431,15 @@ fn declare_fixture_profile(root: &Path, policy: &str) {
 /// ´test:integration:a-fixture-package-tree-checks-and-then-fixes-clean´
 #[test]
 fn a_fixture_package_tree_checks_and_then_fixes_clean() {
-    let root = tempfile::tempdir().expect("temporary directory");
-    fixture_workspace(root.path());
-    track(root.path());
-    declare_fixture_profile(root.path(), "profile.tests-conform");
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let child = directory.path().join("-reader's copy");
+    fs::create_dir(&child).expect("quoted directory");
+    let root = child.as_path();
+    fixture_workspace(root);
+    track(root);
+    declare_fixture_profile(root, "profile.tests-conform");
 
-    let (code, before) = run(&["check"], root.path());
+    let (code, before) = run(&["check"], root);
 
     assert_eq!(code, Some(3), "the fixture wants labels");
     assert_eq!(before["profile"]["covered"], 3);
@@ -4828,26 +5459,34 @@ fn a_fixture_package_tree_checks_and_then_fixes_clean() {
         "one test attests the wrong label"
     );
 
-    let (code, swept) = run(
-        &["fix", "--profile", "test", "--write", "--allow-dirty"],
-        root.path(),
+    let edit = &before["findings"][0]["repair"];
+    assert_eq!(edit["kind"], "edit");
+    checkpoint(root);
+    assert_eq!(edit["argv"][3], root.to_str().expect("text root"));
+    assert!(
+        before["findings"][0]["message"]
+            .as_str()
+            .expect("message")
+            .contains(r"reader'\''s copy")
     );
-
-    assert_eq!(code, Some(0), "the sweep completes: {swept}");
+    assert_relative_previews(&directory, root);
+    let preview = follow(edit, "preview_argv");
+    assert_eq!(preview["dry_run"], true);
+    let swept = follow(edit, "argv");
     assert_eq!(swept["dry_run"], false);
     assert_eq!(swept["inserted"], 1);
     assert_eq!(swept["repaired"], 1);
     assert_eq!(swept["unchanged"], 1);
     assert_eq!(swept["refused"], 0);
 
-    let (code, after) = run(&["check"], root.path());
+    let (code, after) = run(&["check"], root);
 
     assert_eq!(code, Some(0), "the sweep leaves the fixture clean: {after}");
     assert_eq!(after["profile"]["labelled"], 3);
     assert_eq!(after["profile"]["missing"], 0);
     assert_eq!(after["profile"]["wrong"], 0);
 
-    let unit = fs::read_to_string(root.path().join("src/lib.rs")).expect("read");
+    let unit = fs::read_to_string(root.join("src/lib.rs")).expect("read");
     assert_eq!(
         unit,
         concat!(
@@ -4859,13 +5498,63 @@ fn a_fixture_package_tree_checks_and_then_fixes_clean() {
 
     let (code, again) = run(
         &["fix", "--profile", "test", "--write", "--allow-dirty"],
-        root.path(),
+        root,
     );
 
     assert_eq!(code, Some(0));
     assert_eq!(again["inserted"], 0, "the sweep is idempotent");
     assert_eq!(again["repaired"], 0);
     assert_eq!(again["unchanged"], 3);
+}
+
+fn protect_recorded_tests() {
+    let dir = tempfile::tempdir().expect("project");
+    let root = dir.path();
+    fixture_workspace(root);
+    track(root);
+    declare_fixture_profile(root, "profile.tests-conform");
+    let policy = "profile.tests-conform";
+    let args = |mode| {
+        run(
+            &["burn", mode, "--owner", "PROJECTA", "--policy", policy],
+            root,
+        )
+    };
+    let list = root.join(".linter/lists.toml");
+    let original = fs::read(&list).expect("empty rows");
+    let (_, appended) = args("--append");
+    let saved = fs::read(&list).expect("recorded tests");
+    assert_ne!(saved, original, "{appended}");
+    assert!(
+        Command::new("git")
+            .current_dir(root)
+            .args(["add", "-f", ".linter"])
+            .status()
+            .expect("stage rules")
+            .success()
+    );
+    checkpoint(root);
+    let index = root.join(".git/index");
+    fs::remove_file(&index).expect("omit index");
+    for broken in [false, true] {
+        if broken {
+            fs::write(&index, b"broken index").expect("damage index");
+        }
+        let (exit, audit) = args("--audit");
+        assert_ne!(exit, Some(0), "{audit}");
+        let cause = if broken {
+            "ls-files"
+        } else {
+            "no tracked file"
+        };
+        assert!(audit.to_string().contains(cause), "{audit}");
+        assert!(!audit.to_string().contains("--write"), "{audit}");
+        for mode in ["--append", "--write"] {
+            let (code, response) = args(mode);
+            assert_eq!(fs::read(&list).expect("preserved"), saved, "{mode}");
+            assert_eq!(code, Some(1), "{response}");
+        }
+    }
 }
 
 /// Append admits current typed findings; repair exposes unused capacity; write removes it and a repeated write preserves bytes.
@@ -4876,6 +5565,8 @@ fn a_fixture_package_tree_checks_and_then_fixes_clean() {
 /// ´test:integration:generated-allowance-cli-converges-after-repair´
 #[test]
 fn generated_allowance_cli_converges_after_repair() {
+    protect_recorded_tests();
+    protect_member_lists();
     let root = tempfile::tempdir().expect("temporary directory");
     fixture_workspace(root.path());
     track(root.path());
@@ -4887,8 +5578,13 @@ fn generated_allowance_cli_converges_after_repair() {
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
     );
-    let (append_code, append) = run(&["burn", "--append"], root.path());
-    assert_eq!(append_code, Some(0), "{append}");
+    assert!(!before.to_string().contains("--append"));
+    let (_, audit) = run(&["burn", "--audit"], root.path());
+    assert!(audit.get("directions").is_none());
+    assert_eq!(audit["repairs"][0]["kind"], "edit");
+    let accept = &audit["repairs"][1];
+    assert_eq!(accept["kind"], "accept", "{audit}");
+    let append = follow(accept, "argv");
     assert_eq!(append["failures"], 0);
     assert!(
         append["targets"]
@@ -4908,18 +5604,15 @@ fn generated_allowance_cli_converges_after_repair() {
     assert_eq!(fix_code, Some(0), "{fix}");
     let (stale_code, stale) = run(&["check"], root.path());
     assert_eq!(stale_code, Some(3), "{stale}");
-    assert!(
-        stale["findings"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| {
-                row["code"] == "unused_allowance_capacity"
-                    && row["message"]
-                        .as_str()
-                        .is_some_and(|message| message.contains("burn --write"))
-            }))
-    );
-    let (write_code, write) = run(&["burn", "--write"], root.path());
-    assert_eq!(write_code, Some(0), "{write}");
+    let capacity = stale["findings"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["code"] == "unused_allowance_capacity")
+        .expect("capacity");
+    let repair = &capacity["repair"];
+    assert_eq!(repair["kind"], "command");
+    let write = follow(repair, "argv");
     assert_eq!(write["failures"], 0);
     let (settled_code, settled) = run(&["check"], root.path());
     assert_eq!(settled_code, Some(0), "{settled}");
@@ -5049,14 +5742,63 @@ fn the_fix_command_refuses_a_dirty_tree() {
     let root = tempfile::tempdir().expect("temporary directory");
     fixture_workspace(root.path());
 
-    git_fixture::initialise_repository(root.path());
-
+    declare_fixture_profile(root.path(), "profile.tests-conform");
+    checkpoint(root.path());
+    let source = fs::read_to_string(root.path().join("src/lib.rs")).expect("read");
+    write(
+        root.path(),
+        "src/lib.rs",
+        &format!("{source}\n// pending edit\n"),
+    );
     let before = fs::read_to_string(root.path().join("src/lib.rs")).expect("read");
     let (code, _report) = run(&["fix", "--profile", "test", "--write"], root.path());
     let after = fs::read_to_string(root.path().join("src/lib.rs")).expect("read");
 
     assert_eq!(code, Some(1), "an unswept tree with changes is refused");
     assert_eq!(before, after, "and nothing is written");
+
+    assert!(
+        Command::new("git")
+            .current_dir(root.path())
+            .args(["add", "src/lib.rs"])
+            .status()
+            .expect("stage")
+            .success()
+    );
+    write(root.path(), ".git/config", "[core]\nfsmonitor = true\n");
+    let git = superloop_publication_profile::git(root.path());
+    assert!(
+        git.get_envs()
+            .any(|(k, v)| k == "GIT_NO_LAZY_FETCH" && v == Some(std::ffi::OsStr::new("1")))
+    );
+    let query = superloop_publication_profile::git(root.path())
+        .args(["config", "--get", "core.fsmonitor"])
+        .output()
+        .expect("monitor override");
+    assert_eq!(query.stdout, b"false\n");
+    write(
+        root.path(),
+        ".git/config",
+        "[filter \"a=b\"]\nclean = cat\n",
+    );
+    assert!(superloop_lint::is_tree_dirty(root.path()).is_err());
+    write(
+        root.path(),
+        ".git/config",
+        "[filter \"media\"]\nclean = cat\nrequired = true\n",
+    );
+    write(root.path(), ".gitattributes", "*.rs filter=media\n");
+    write(root.path(), "notes.txt", "unrelated");
+    let (exit, report) = run(&["fix", "--profile", "test", "--write"], root.path());
+    assert_eq!(exit, Some(0), "the index holds the original: {report}");
+    assert_eq!(
+        run(&["fix", "--profile", "test", "--write"], root.path()).0,
+        Some(1)
+    );
+    assert_ne!(
+        before,
+        fs::read_to_string(root.path().join("src/lib.rs")).expect("sweep")
+    );
 }
 
 /// Build a workspace of deficiency notices exercising the to-do sweep's cases.
@@ -5129,12 +5871,12 @@ fn a_fixture_notice_tree_checks_and_then_fixes_clean() {
         "one attests a label it does not derive"
     );
 
-    let (code, swept) = run(
-        &["fix", "--profile", "todo", "--write", "--allow-dirty"],
-        root.path(),
-    );
-
-    assert_eq!(code, Some(0), "the sweep completes: {swept}");
+    let edit = &before["findings"][0]["repair"];
+    assert_eq!(edit["kind"], "edit");
+    checkpoint(root.path());
+    let preview = follow(edit, "preview_argv");
+    assert_eq!(preview["dry_run"], true);
+    let swept = follow(edit, "argv");
     assert_eq!(swept["profile"], "todo");
     assert_eq!(swept["dry_run"], false);
     assert_eq!(swept["inserted"], 2);
@@ -5621,6 +6363,7 @@ fn the_burn_command_emits_json_and_writes_nothing_by_default() {
         );
     }
 
+    track(root.path());
     let before = tree(root.path());
     let (code, report) = run(&["burn"], root.path());
 
@@ -6453,14 +7196,34 @@ fn incomplete_and_writing_output_pairs_are_usage_errors() {
         .output()
         .expect("lone report");
     assert_eq!(lone.status.code(), Some(2));
-    let write = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
-        .args(["project", "--write", "--write-report"])
-        .arg(&report)
-        .arg("--write-stamp")
-        .arg(output.path().join("check.stamp"))
+    let stamp = output.path().join("check.stamp");
+    let single = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+        .args(["check", "--write-stamp"])
+        .arg(&stamp)
         .output()
-        .expect("writing pair");
-    assert_eq!(write.status.code(), Some(2));
+        .expect("lone stamp");
+    assert_eq!(single.status.code(), Some(2));
+    for args in [
+        vec!["project", "--write"],
+        vec!["fmt"],
+        vec!["assemble", "--write"],
+    ] {
+        let write = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .args(&args)
+            .arg("--write-report")
+            .arg(&report)
+            .arg("--write-stamp")
+            .arg(&stamp)
+            .output()
+            .expect("writing pair");
+        assert_eq!(write.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!stamp.exists());
+    let root = build_mode_fixture("A clean document.\n");
+    let alias = run_build_check(root.path(), &report, &report);
+    assert_eq!(alias.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&alias.stderr).contains("aliased checker outputs"));
+    assert!(!report.exists());
     let retired_text = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
         .args(["check", "--text"])
         .output()
@@ -6477,9 +7240,8 @@ fn incomplete_and_writing_output_pairs_are_usage_errors() {
     assert!(!report.exists());
 }
 
-/// A tree with no declaration directory refuses with an empty stdout before
-/// command dispatch and names all five required documents on stderr in their
-/// declared order.
+/// A tree with no declaration directory refuses before command dispatch
+/// with one addressed setup diagnostic and empty stdout.
 ///
 /// ´claim:cli:an-absent-declaration-refuses-without-running-the-command´
 /// ´test:integration:an-absent-declaration-refuses-without-running-the-command´
@@ -6520,25 +7282,23 @@ fn an_absent_declaration_refuses_without_running_the_command() {
         "configuration.load"
     );
 
-    assert_eq!(refusals.len(), 5);
-
-    for (refusal, file) in refusals.iter().zip([
-        "owners.toml",
-        "environments.toml",
-        "policies.toml",
-        "lists.toml",
-        "shape.toml",
-    ]) {
-        assert_eq!(
-            refusal["fields"]["refusal"],
-            format!(".linter/{file}: the snapshot requires this file")
-        );
-        assert_eq!(refusal["fields"]["message"], refusal["fields"]["refusal"]);
-        assert_eq!(
-            refusal["fields"]["kind"],
-            "the declared configuration is not a snapshot"
-        );
-    }
+    assert_eq!(refusals.len(), 1);
+    let fields = &refusals[0]["fields"];
+    assert_eq!(fields["file"], ".linter");
+    assert_eq!(fields["repair"]["kind"], "edit");
+    assert!(
+        fields["repair"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("check --help"))
+    );
+    assert!(fields["repair"].get("argv").is_none());
+    assert_eq!(fields["refusal"], fields["message"]);
+    let message = fields["message"].as_str().expect("message");
+    assert_eq!(
+        message.matches(&root.path().display().to_string()).count(),
+        1
+    );
+    assert!(message.contains("check --help"), "{message}");
 }
 
 /// A declaration that is not a snapshot refuses the command entire: the exit is
@@ -7433,6 +8193,19 @@ fn python_repairs_need_a_complete_owner_census() {
     write(root.path(), "ci/test_unknown.py", source);
     track(root.path());
     fs::write(&failed, [255]).expect("interrupt read");
+    let sibling_repair = || {
+        let (_, report) = run(&["check"], root.path());
+        report["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .find(|row| {
+                row["location"]["path"] == readable && row["code"] == "missing_inventory_label"
+            })
+            .expect("unlabelled sibling")["repair"]
+            .clone()
+    };
+    assert!(sibling_repair().get("argv").is_none());
     let repair = || {
         Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
             .args([
@@ -7455,6 +8228,7 @@ fn python_repairs_need_a_complete_owner_census() {
     );
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     fs::write(failed, "def test_another():\n    pass\n").expect("restore");
+    assert!(sibling_repair()["preview_argv"].is_array());
     let retry = repair();
     assert_ne!(
         fs::read(root.path().join(readable)).expect("retry"),
@@ -7670,6 +8444,11 @@ fn pins_wait_for_the_package_implementations() {
         other,
         "impl Width for u32 { const BITS: usize = 32; }\n",
     );
+    write(
+        root.path(),
+        "packages/demo/src/narrow.rs",
+        "impl Width for u16 { const BITS: usize = 16; }\n",
+    );
     track(root.path());
     let (_, first) = run(&["project", "--write"], root.path());
     let path = root.path().join(trait_file);
@@ -7678,9 +8457,35 @@ fn pins_wait_for_the_package_implementations() {
         String::from_utf8_lossy(&held).contains("impls-u32-32"),
         "{first}"
     );
+    assert!(String::from_utf8_lossy(&held).contains("impls-u16-16"));
     fs::write(root.path().join(other), "impl {").expect("break source");
+    for command in ["check", "project"] {
+        let (_, preview) = run(&[command], root.path());
+        assert!(
+            preview.to_string().contains("source_parse_failure"),
+            "{preview}"
+        );
+        assert!(
+            !preview.to_string().contains("unwarranted_constant_pin"),
+            "{preview}"
+        );
+    }
     let (_, report) = run(&["project", "--write"], root.path());
+    assert_eq!(report["constant"]["rewritten"], 0, "{report}");
+    assert_eq!(report["constant"]["bootstrapped"], 0, "{report}");
     assert_eq!(fs::read(&path).expect("pins"), held, "{report}");
+    write(
+        root.path(),
+        other,
+        "impl Width for u32 { const BITS: usize = 64; }\n",
+    );
+    let (_, repaired) = run(&["project", "--write"], root.path());
+    assert!(
+        fs::read_to_string(path)
+            .expect("updated pins")
+            .contains("impls-u32-64"),
+        "{repaired}"
+    );
 }
 
 /// A partial census permits no stale matrix verdict.
@@ -7753,6 +8558,20 @@ fn an_unreadable_publication_is_not_absent() {
 }
 
 #[cfg(unix)]
+fn verify_local_document_alias() {
+    use std::os::unix::fs::symlink;
+    let root = comparison_fixture();
+    let file = root.path().join("README.md");
+    fs::rename(&file, root.path().join("content.md")).expect("move prose");
+    symlink("content.md", &file).expect("local alias");
+    track(root.path());
+    assert_eq!(run(&["report"], root.path()).0, Some(0));
+    fs::remove_file(&file).expect("unlink");
+    symlink(".git/config", file).expect("metadata alias");
+    assert_eq!(run(&["report"], root.path()).0, Some(1));
+}
+
+#[cfg(unix)]
 /// Dangling Markdown links leave both the part inventory and the target unresolved.
 ///
 /// # Panics
@@ -7763,10 +8582,63 @@ fn assembly_requires_a_readable_directory_inventory() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().expect("temporary directory");
     spec_fixture(root.path());
+    for name in ["parts", "target"] {
+        let path = root
+            .path()
+            .join(".linter/policy-assembly-publications.toml");
+        let held = fs::read_to_string(&path).expect("declaration");
+        let declared = if name == "parts" {
+            SPEC_PARTS
+        } else {
+            SPEC_TARGET
+        };
+        for escape in ["../document.md", "/document.md"] {
+            fs::write(&path, held.replace(declared, escape)).expect("declaration");
+            assert_eq!(run(&["assemble", "--write"], root.path()).0, Some(1));
+        }
+        fs::write(path, held).expect("restore declaration");
+    }
+    let hidden = root.path().join(".GiT/document.md");
+    let policy = root
+        .path()
+        .join(".linter/policy-assembly-publications.toml");
+    let original = fs::read_to_string(&policy).expect("declaration");
+    fs::write(&policy, original.replace(SPEC_TARGET, ".GiT/document.md")).expect("target");
+    track(root.path());
+    assert_ne!(run(&["assemble", "--write"], root.path()).0, Some(0));
+    assert!(!hidden.exists());
+    fs::write(policy, original).expect("restore");
     let part = root.path().join(SPEC_PARTS).join("other.md");
     let target = root.path().join(SPEC_TARGET);
     let missing = root.path().join("missing.md");
-    track(root.path());
+    verify_local_document_alias();
+    let outside = tempfile::tempdir().expect("another directory");
+    let foreign = outside.path().join("document.md");
+    fs::write(&foreign, "private").expect("original");
+    let destination = target.parent().expect("publication directory");
+    let original = root.path().join("held-directory");
+    fs::rename(destination, &original).expect("move directory");
+    symlink(outside.path(), destination).expect("directory link");
+    let (exit, report) = run(&["assemble", "--write"], root.path());
+    assert_ne!(exit, Some(0), "{report}");
+    assert!(!outside.path().join("spec.md").exists());
+    fs::remove_file(destination).expect("unlink");
+    fs::rename(original, destination).expect("return directory");
+    symlink(&foreign, &target).expect("linked target");
+    let (status, report) = run(&["assemble", "--write"], root.path());
+    assert_eq!(fs::read(&foreign).expect("untouched"), b"private");
+    assert_ne!(status, Some(0), "{report}");
+    assert!(report.to_string().contains("Replace the link"), "{report}");
+    fs::remove_file(&target).expect("unlink target");
+    let first = root.path().join(SPEC_PARTS).join("alpha.md");
+    let held = fs::read(&first).expect("part");
+    fs::remove_file(&first).expect("move part");
+    symlink(&foreign, &first).expect("linked part");
+    let (status, report) = run(&["assemble", "--write"], root.path());
+    assert_ne!(status, Some(0), "{report}");
+    assert!(!target.exists());
+    fs::remove_file(&first).expect("unlink");
+    fs::write(first, held).expect("restore part");
     symlink(&missing, &part).expect("dangling part");
     let (status, report) = run(&["assemble", "--write"], root.path());
     assert!(target.exists(), "{report}");
@@ -7779,12 +8651,127 @@ fn assembly_requires_a_readable_directory_inventory() {
     assert!(!missing.exists());
 }
 
+#[cfg(unix)]
+/// Exercise the same destination guard for existing leaves and directory links.
+fn verify_linked_writers() {
+    use std::os::unix::fs::symlink;
+    for (path, args) in [
+        (
+            "src/lib.rs",
+            &["fix", "--profile", "test", "--write", "--allow-dirty"][..],
+        ),
+        (
+            "src/lib.rs",
+            &["fix", "--profile", "todo", "--write", "--allow-dirty"],
+        ),
+        (
+            "packages/demo/src/tests/resonance.rs",
+            &["project", "--write"],
+        ),
+        ("packages/demo/src/tests/README.md", &["project", "--write"]),
+        (".linter/lists.toml", &["burn", "--write"]),
+        (".linter/lists.toml", &["burn", "--append"]),
+        ("docs/page.md", &["fmt"]),
+    ] {
+        for parent in [false, true] {
+            let root = match args[0] {
+                "project" => characterization_projection_fixture(),
+                "fix" => {
+                    let root = tempfile::tempdir().expect("sweep fixture");
+                    if args[2] == "test" {
+                        fixture_workspace(root.path());
+                        declare_fixture_profile(root.path(), "profile.tests-conform");
+                    } else {
+                        notice_workspace(root.path());
+                        declare_fixture_profile(root.path(), "profile.todos-conform");
+                    }
+                    root
+                }
+                _ => comparison_fixture(),
+            };
+            let file = root.path().join(path);
+            if !file.exists() {
+                write(root.path(), path, "# Folder\n");
+            }
+            track(root.path());
+            let other = tempfile::tempdir().expect("other checkout");
+            let destination = if parent {
+                file.parent().expect("parent")
+            } else {
+                file.as_path()
+            };
+            let external = other.path().join("held");
+            fs::rename(destination, &external).expect("move original");
+            symlink(&external, destination).expect("link");
+            let saved = tree(other.path());
+            let (exit, report) = if args[0] == "fmt" {
+                let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+                    .arg("fmt")
+                    .arg(&file)
+                    .output()
+                    .expect("formatter");
+                (output.status.code(), serde_json::Value::Null)
+            } else {
+                run(args, root.path())
+            };
+            assert_eq!(tree(other.path()), saved, "{path} {report}");
+            if args[0] == "fmt" && parent {
+                assert_eq!(exit, Some(0), "the caller supplied this ancestor");
+            } else {
+                assert_ne!(exit, Some(0), "{path} {report}");
+            }
+        }
+    }
+}
+
+fn verify_projection_preview_guard(root: &Path) {
+    write(root, "no owner.md", "Outside every partition.");
+    track(root);
+    let (_, blocked) = run(&["project"], root);
+    assert!(blocked.to_string().contains("Run check first"), "{blocked}");
+    fs::remove_file(root.join("no owner.md")).expect("remove stray");
+    track(root);
+}
+
 /// Projection fixes the report and every file the writer owns.
 ///
 /// ´claim:harness:projection-fixes-report-and-generated-file-bytes´
 /// ´test:integration:characterizes-projection-bytes´
 #[test]
 fn characterizes_projection_bytes() {
+    let root = characterization_projection_fixture();
+    #[cfg(unix)]
+    verify_linked_writers();
+    let bootstrap = observable(root.path(), &["project", "--write"]);
+    assert!(bootstrap.status.success(), "{bootstrap:?}");
+    let test = "packages/demo/src/tests/resonance.rs";
+    let source = fs::read_to_string(root.path().join(test)).expect("projected source");
+    write(
+        root.path(),
+        test,
+        &source.replace(
+            "The widths are identical across the sweep.",
+            "Compares the widths at the first sweep.",
+        ),
+    );
+    verify_projection_preview_guard(root.path());
+    let (_, stale) = run(&["project"], root.path());
+    let command = stale["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|row| row["repair"]["kind"] == "command")
+        .unwrap_or_else(|| panic!("projection write: {stale}"));
+    assert!(
+        command["message"]
+            .as_str()
+            .expect("instruction")
+            .contains("other generated")
+    );
+    let settled = follow(&command["repair"], "argv");
+    assert_eq!(settled["failures"], 0, "{settled}");
+    let (_, fresh) = run(&["project"], root.path());
+    assert_eq!(fresh["failures"], 0);
     let root = characterization_projection_fixture();
     let output = observable(root.path(), &["project", "--write"]);
     frozen_observable(

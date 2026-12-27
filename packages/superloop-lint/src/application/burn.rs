@@ -49,9 +49,14 @@ pub fn burn_with_plan(plan: &ExecutionPlan, write: bool) -> BurnReport {
 pub fn burn_with_write_plan(plan: BurnWritePlan<'_>, write: bool) -> BurnReport {
     let root = plan.root();
     let mut families = Vec::new();
-    let mut findings: Vec<Finding> = Vec::new();
+    let mut findings = plan.guard().topology().corpus().listing_failures();
 
+    let inventory_available = findings.is_empty();
+    let mut failures_by_policy = Vec::new();
     for run in plan.migrations().runs() {
+        if !inventory_available {
+            break;
+        }
         let list = run.list();
         let (taken, census_findings) = {
             let _stage = crate::observation_span!("burn.census").entered();
@@ -79,6 +84,12 @@ pub fn burn_with_write_plan(plan: BurnWritePlan<'_>, write: bool) -> BurnReport 
         }
 
         judgment.retain(|finding| crate::burn::observed_path(finding, &census_findings));
+        failures_by_policy.extend(
+            census_findings
+                .iter()
+                .cloned()
+                .map(|failure| ("burn", failure)),
+        );
         findings.extend(census_findings);
         findings.append(&mut judgment);
 
@@ -87,7 +98,23 @@ pub fn burn_with_write_plan(plan: BurnWritePlan<'_>, write: bool) -> BurnReport 
 
     findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 
-    let reported: Vec<ReportedFinding> = findings.into_iter().map(ReportedFinding::from).collect();
+    let reported: Vec<ReportedFinding> = findings
+        .into_iter()
+        .map(|finding| {
+            let snapshot = plan.control().snapshot();
+            let context = crate::repair::Context {
+                invocation: Some(crate::repair::Invocation { root, snapshot }),
+                pair: crate::control::lowering_pair(
+                    plan.control(),
+                    &finding,
+                    &failures_by_policy,
+                    &[],
+                ),
+                ..Default::default()
+            };
+            ReportedFinding::new(finding, false, &context)
+        })
+        .collect();
     let failures = reported
         .iter()
         .filter(|finding| finding.severity == Severity::Failure)

@@ -59,6 +59,8 @@ pub use self::check::{check, check_with, check_with_plan};
 pub use self::fix::{
     fix_todo_with_plan, fix_todo_with_write_plan, fix_with_plan, fix_with_write_plan,
 };
+pub use self::inspect::inspect_graph;
+pub use self::inspect::inspect_surface;
 pub use self::inspect::{
     coverage, coverage_with_plan, report, report_with_plan, shape, shape_with_plan,
 };
@@ -71,7 +73,6 @@ fn displayed(paths: &[crate::areas::Place]) -> Vec<String> {
 }
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::assembly::{Assembly, part_duplicate_mints, verify_assembly, write_assembly};
@@ -128,20 +129,6 @@ fn failed_sources(findings: &[Finding]) -> impl Iterator<Item = &str> {
         }
         _ => None,
     })
-}
-
-fn incomplete_packages<'a>(
-    sources: &'a [crate::plan::ProfileSource],
-    findings: &[Finding],
-) -> std::collections::BTreeSet<&'a str> {
-    failed_sources(findings)
-        .filter_map(|path| {
-            sources
-                .iter()
-                .find(|source| crate::pattern::display_path(source.path()) == path)
-                .map(crate::plan::ProfileSource::package)
-        })
-        .collect()
 }
 
 fn incomplete_folders(findings: &[Finding]) -> std::collections::BTreeSet<std::path::PathBuf> {
@@ -211,14 +198,13 @@ fn label_code_surface_unobserved(
     let (citations, code_findings) =
         take_planned_code_citations(plan.root(), plan.profiles().sources(), &assets);
     findings.extend(code_findings);
-    (
-        CodeSurface::default()
-            .with_tests(&assets)
-            .with_notices(&notices)
-            .with_claims(&claims)
-            .with_citations(citations),
-        findings,
-    )
+    let mut code = CodeSurface::default()
+        .with_tests(&assets)
+        .with_notices(&notices)
+        .with_claims(&claims)
+        .with_citations(citations);
+    code.tests = assets;
+    (code, findings)
 }
 
 fn selected_claim_assets(plan: &ExecutionPlan, assets: &[CoveredAsset]) -> Vec<CoveredAsset> {
@@ -263,20 +249,135 @@ fn attribute_profile_owners(
     }
 }
 
-pub fn harvest_citations(root: &Path) -> Vec<CitedEdge> {
-    let Ok(plan) = ExecutionPlan::compile(root, configuration(root)) else {
-        return Vec::new();
-    };
-    harvest_citations_with_plan(&plan)
+/// A root-based reader distinguishes a refused plan from failed inputs.
+#[derive(Debug)]
+pub enum ReadError {
+    /// The declarations could not form an execution plan.
+    Plan(crate::plan::PlanError),
+    /// Addressed inputs that prevented a complete answer, in discovery order.
+    Reads(Vec<Finding>),
 }
 
-pub fn harvest_citations_with_plan(plan: &ExecutionPlan) -> Vec<CitedEdge> {
-    let root = plan.root();
-    let adoption = plan.labels().adoption();
-    let (sources, _carrier_findings) = plan.labels().read(root);
-    let (analysis, _) = analyze_selected(plan, &sources, &CodeSurface::default());
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plan(crate::plan::PlanError::Configuration(errors)) => {
+                display_failures(out, errors)
+            }
+            Self::Reads(errors) => display_failures(out, errors),
+        }
+    }
+}
 
-    cited_edges(adoption, &analysis)
+impl std::error::Error for ReadError {}
+
+pub fn display_failures(
+    out: &mut std::fmt::Formatter<'_>,
+    failures: &[impl std::fmt::Display],
+) -> std::fmt::Result {
+    for (index, failure) in failures.iter().enumerate() {
+        if index != 0 {
+            out.write_str("\n")?;
+        }
+        write!(out, "{failure}")?;
+    }
+    Ok(())
+}
+
+pub fn harvest_citations(root: &Path) -> Result<Vec<CitedEdge>, ReadError> {
+    let plan = ExecutionPlan::compile(root, configuration(root)).map_err(ReadError::Plan)?;
+    harvest_citations_with_plan(&plan).map_err(ReadError::Reads)
+}
+
+pub fn harvest_citations_with_plan(plan: &ExecutionPlan) -> Result<Vec<CitedEdge>, Vec<Finding>> {
+    let (sources, carrier_reads) = plan.labels().read(plan.root());
+    let (analysis, data) = analyze_selected(plan, &sources, &CodeSurface::default());
+    require_complete(
+        plan.workspace()
+            .graph_failures()
+            .iter()
+            .cloned()
+            .chain(listing_failures(plan, true))
+            .chain(carrier_reads)
+            .chain(data)
+            .chain(analysis.findings().iter().cloned()),
+    )?;
+    Ok(cited_edges(plan.labels().adoption(), &analysis))
+}
+
+fn listing_failures(plan: &ExecutionPlan, graph: bool) -> Vec<Finding> {
+    let corpus = plan.topology().corpus();
+    let mut failures = corpus.listing_failures();
+    for path in corpus.participating() {
+        if !corpus.missing().contains(path) && !corpus.skips_worktree(path) {
+            continue;
+        }
+        let Some(native) = crate::pattern::native_path(path) else {
+            continue;
+        };
+        let selected = crate::plan::is_markdown(&native)
+            && plan
+                .topology()
+                .partition()
+                .owner(path)
+                .is_some_and(|owner| {
+                    plan.activations()
+                        .owners("labels.mints-well-formed")
+                        .is_some_and(|owners| owners.contains(owner))
+                });
+        let python_test = graph
+            && crate::python::is_test_path(
+                plan.workspace()
+                    .packages()
+                    .iter()
+                    .filter(|package| native.starts_with(package.directory()))
+                    .max_by_key(|package| package.directory().components().count())
+                    .and_then(|package| native.strip_prefix(package.directory()).ok())
+                    .unwrap_or(&native),
+            );
+        if selected
+            || python_test
+            || graph
+                && plan
+                    .workspace()
+                    .packages()
+                    .iter()
+                    .any(|package| crate::plan::is_profile_source(package, &native))
+        {
+            failures.push(Finding::TraversalFailure {
+                path: path.display(),
+                message: "tracked input is missing from the checkout".into(),
+            });
+        }
+    }
+    failures
+}
+
+pub fn failed_graph_input(finding: &Finding) -> Option<String> {
+    match finding {
+        Finding::TraversalFailure { path, .. } | Finding::SourceParseFailure { path, .. } => {
+            Some(path.clone())
+        }
+        Finding::UnpairedBacktick { location } | Finding::UnclosedCommentaryFence { location } => {
+            Some(crate::pattern::display_path(location.path()))
+        }
+        _ => None,
+    }
+}
+
+/// Keep the first evidence from each reader even when another pass succeeds.
+pub fn require_complete(findings: impl IntoIterator<Item = Finding>) -> Result<(), Vec<Finding>> {
+    let mut failures = Vec::new();
+    for finding in findings {
+        if crate::control::evaluation_failure(&finding) && !failures.contains(&finding) {
+            failures.push(finding);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures)
+    }
 }
 
 pub fn verify_configuration(
@@ -906,7 +1007,9 @@ fn attribute_findings(
         crate::snapshot::DIRECTORY,
         crate::snapshot::LISTS_FILE
     );
-    let lists_text = fs::read_to_string(plan.root().join(&lists_path)).unwrap_or_default();
+    let lists_text =
+        crate::observation::destination::read_text(plan.root(), &plan.root().join(&lists_path))
+            .unwrap_or_default();
     let mut unused = Vec::new();
     for (pair, rows) in plan.snapshot().lists() {
         let Rows::Allowances(rows) = rows else {
@@ -1095,17 +1198,26 @@ fn named_owner(finding: &Finding) -> Option<&str> {
 pub fn verify_write_guard(
     plan: WriteGuardPlan<'_>,
 ) -> (Option<ConfigurationCounts>, Vec<crate::finding::Finding>) {
-    maintenance_guard(plan, &mut Vec::new())
+    let mut failures = Vec::new();
+    let (counts, mut findings) = maintenance_guard(plan, &mut Vec::new(), &mut failures);
+    findings.extend(failures);
+    (counts, findings)
 }
 
 /// Leave policy reads with their observers so other lists can still be maintained.
 pub fn maintenance_guard(
     plan: WriteGuardPlan<'_>,
     reads: &mut Vec<(&'static str, Finding)>,
+    citation_failures: &mut Vec<Finding>,
 ) -> (Option<ConfigurationCounts>, Vec<Finding>) {
+    // Only cited-owner prerequisites depend on the citation harvest. Other
+    // policy reads belong to their observers and can skip an individual pair.
+    if !plan.dependencies().needs_citations(None) {
+        return verify_with_reads(plan, &[], reads);
+    }
     let adoption = plan.labels().adoption();
-    let (sources, _carrier_findings) = plan.labels().read(plan.root());
-    let (data, _) = crate::data_citation::collect_guard(plan);
+    let (sources, carriers) = plan.labels().read(plan.root());
+    let (data, data_reads) = crate::data_citation::collect_guard(plan);
     let analysis = crate::engine::analyze_with_data_policy(
         adoption,
         &sources,
@@ -1115,7 +1227,19 @@ pub fn maintenance_guard(
         &data,
     );
 
-    verify_with_reads(plan, &cited_edges(adoption, &analysis), reads)
+    let (counts, findings) = verify_with_reads(plan, &cited_edges(adoption, &analysis), reads);
+    for failure in carriers
+        .into_iter()
+        .chain(data_reads)
+        .chain(analysis.findings().iter().cloned())
+        .filter(crate::control::evaluation_failure)
+    {
+        let owner = governing_owner(plan.topology().partition(), &failure);
+        if plan.dependencies().needs_citations(owner) && !citation_failures.contains(&failure) {
+            citation_failures.push(failure);
+        }
+    }
+    (counts, findings)
 }
 
 fn verify_assemblies(
@@ -1260,37 +1384,39 @@ pub fn code_surface_prepared(
     plan: &ExecutionPlan,
     assets: &[CoveredAsset],
     facts: &mut crate::source_facts::SourceFacts,
-) -> CodeSurface {
+) -> (CodeSurface, Vec<Finding>) {
     let root = plan.root();
     let packages = plan.workspace().packages();
-    let (todo_census, _census_findings) = take_planned_todo_census(root, plan.profiles().sources());
+    let (todo_census, mut reads) = take_planned_todo_census(root, plan.profiles().sources());
     let (notices, _cover_findings) = cover_todos(packages, &todo_census);
-    let (legacy_census, _legacy_findings) =
-        take_planned_legacy_census(root, plan.profiles().sources());
+    let (legacy_census, legacy_reads) = take_planned_legacy_census(root, plan.profiles().sources());
     let (legacy_sites, _legacy_findings) = cover_legacy(&legacy_census);
     // The report reads authored claims whether or not the package is selected
     // for statement conformance by the check.
     let (_claim, claims, _claim_findings) = analyze_claims(assets, &[]);
-    let (constant_census, _constant_findings) =
-        crate::constant::take_planned_constant_census_prepared(
-            root,
-            plan.profiles().constant_sources(),
-            facts,
-        );
+    let (constant_census, constant_reads) = crate::constant::take_planned_constant_census_prepared(
+        root,
+        plan.profiles().constant_sources(),
+        facts,
+    );
     let pins = plan
         .activations()
         .subscription(crate::subscribe::CONSTANT_PINS_POLICY);
     let (_constant, constants, _constant_defects) = analyze_constants(&constant_census, &pins);
-    let (citations, _code_findings) =
+    let (citations, code_reads) =
         take_planned_code_citations(root, plan.profiles().sources(), assets);
 
-    CodeSurface::default()
+    reads.extend(legacy_reads);
+    reads.extend(constant_reads);
+    reads.extend(code_reads);
+    let code = CodeSurface::default()
         .with_tests(assets)
         .with_notices(&notices)
         .with_legacy(&legacy_sites)
         .with_claims(&claims)
         .with_constants(&constants)
-        .with_citations(citations)
+        .with_citations(citations);
+    (code, reads)
 }
 
 /// Analyze every selected carrier through the plan's policy and reach facts.
@@ -1328,7 +1454,7 @@ fn analyze_for_plan_unobserved(
         let observation_span = crate::observation_span!("labels.reach");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
         let _observation_guard = observation_span.entered();
-        crate::layers::derive_reach(plan.root(), plan.workspace().packages(), adoption)
+        crate::layers::derive_reach(plan.workspace(), adoption)
     };
     crate::engine::analyze_with_data_policy(
         adoption,
@@ -1418,7 +1544,7 @@ mod tests {
         for (path, text) in [
             (
                 "Cargo.toml",
-                "[package]\nname = \"root-crate\"\nversion = \"0.1.0\"\n[workspace]\nmembers = [\"vendor/member\", \"packages/interchange\"]\n",
+                "[workspace]\nmembers = [\"vendor/member\", \"packages/interchange\"]\n",
             ),
             ("src/lib.rs", "pub fn root() {}\n"),
             ("README.md", "## Root · `sec:demo:root`\n"),
@@ -1693,11 +1819,14 @@ mod tests {
             }
         }
         for code in ["missing_inventory_label", "missing_claim_statement"] {
-            assert!(report.findings.iter().any(|item| {
-                item.finding.code() == code
-                    && item.message.contains("to retain exceptions, run superloop-lint burn --append")
-                    && item.message.contains("this can add or increase allowances for other findings in the selected pair")
-            }), "the shared allowance hint applies to {code}");
+            assert!(
+                report.findings.iter().any(|item| {
+                    item.finding.code() == code
+                        && !item.message.contains("burn --append")
+                        && matches!(item.repair, crate::Repair::Edit { .. })
+                }),
+                "check offers a repair before any allowance for {code}"
+            );
         }
     }
 

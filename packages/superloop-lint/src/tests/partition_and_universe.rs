@@ -454,10 +454,7 @@ fn an_unaccounted_path_is_named_rather_than_assumed() {
             path: String::from("stray.md")
         }]
     );
-    assert_eq!(
-        findings[0].to_string(),
-        "owner partition: stray.md: unaccounted after exclusion preprocessing"
-    );
+    assert_eq!(findings[0].to_string(), "stray.md: this path has no owner");
 }
 
 /// The path-tail core rule admits every byte but NUL, so one partition row

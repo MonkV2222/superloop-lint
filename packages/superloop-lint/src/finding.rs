@@ -183,7 +183,7 @@ impl Location {
         self.data.as_ref().map(|data| data.owner.as_str())
     }
 
-    fn data_note(&self) -> String {
+    pub fn data_note(&self) -> String {
         self.data.as_ref().map_or_else(String::new, |data| {
             format!(
                 " (TOML owner {}, entry {}, key {})",
@@ -439,6 +439,9 @@ pub enum Finding {
     },
     /// The publication declaration does not classify the tracked tree exactly once.
     PublicSet {
+        /// The classifier cause, absent for loading errors.
+        #[serde(skip)]
+        reason: Option<superloop_publication_profile::SelectionProblem>,
         /// The unclassified path, ambiguous path, dead row, or schema defect.
         detail: String,
         /// The declaration to repair.
@@ -553,7 +556,7 @@ pub enum Finding {
         /// The owner holding the mint.
         minting_owner: String,
         /// The reach or policy rule preventing an import.
-        reason: String,
+        reason: crate::layers::ImportObstacle,
     },
     /// An imported citation named a prefix the signature does not register.
     UnregisteredPrefix {
@@ -874,6 +877,9 @@ pub enum Finding {
         target: String,
         /// The parts directory it is assembled from.
         parts: String,
+        /// Whether there is no publication to preserve.
+        #[serde(skip)]
+        absent: bool,
         /// How the committed bytes and the assembly part company.
         reason: String,
     },
@@ -2247,18 +2253,11 @@ impl fmt::Display for Finding {
                 minting_owner,
                 reason,
             } => {
-                if location.is_data() {
-                    write!(
-                        formatter,
-                        "{location}: citation of {label} resolves nowhere in owner {citing_owner}; owner {minting_owner} mints it, but {reason}; choose an address admitted by prose reach or update the declared reach edge{}",
-                        location.data_note()
-                    )
-                } else {
-                    write!(
-                        formatter,
-                        "{location}: citation of {label} resolves nowhere in owner {citing_owner}; owner {minting_owner} mints it, but {reason}; use a prose reference, a root-owned label, or a declared reach edge where the manifest carries the dependency and the citation is admitted by the root-prose policy"
-                    )
-                }
+                write!(
+                    formatter,
+                    "{location}: {citing_owner} cannot cite {label} in {minting_owner}. {reason}{}",
+                    location.data_note()
+                )
             }
             Self::UnregisteredPrefix {
                 prefix,
@@ -2361,39 +2360,37 @@ impl fmt::Display for Finding {
             }
             Self::MissingInventoryLabel {
                 label,
-                owner,
                 asset,
                 reason,
                 location,
+                ..
             } => {
-                if crate::python::is_python(location.path()) {
-                    write!(
-                        formatter,
-                        "{location}: Python test {asset} of owner {owner} needs ´{label}´. Put that complete label alone on the last nonblank line of its docstring, the string that is the function's first statement: {reason}. From the repository root, preview with superloop-lint fix --profile test --root .; apply supported repairs with --write from a clean tree."
-                    )
+                let language = if crate::python::is_python(location.path()) {
+                    "Python test "
                 } else {
-                    write!(
-                        formatter,
-                        "{location}: {asset} of owner {owner} does not carry {label} at the standard place: {reason}"
-                    )
-                }
+                    ""
+                };
+                write!(
+                    formatter,
+                    "{location}: {language}{asset} needs ´{label}´: {reason}"
+                )
             }
             Self::WrongInventoryLabel {
                 expected,
                 found,
-                owner,
                 asset,
                 location,
+                ..
             } => {
-                if crate::python::is_python(location.path()) {
+                if expected.kind() == "test" && found.kind() != "test" {
                     write!(
                         formatter,
-                        "{location}: Python test {asset} of owner {owner} carries ´{found}´, but needs ´{expected}´. Put the expected complete label alone on the last nonblank line of its docstring, the string that is the function's first statement. From the repository root, preview with superloop-lint fix --profile test --root .; apply supported repairs with --write from a clean tree."
+                        "{location}: {asset} needs ´{expected}´ below ´{found}´"
                     )
                 } else {
                     write!(
                         formatter,
-                        "{location}: {asset} of owner {owner} carries {found} at the standard place, but derives {expected}"
+                        "{location}: {asset} carries ´{found}´ but derives ´{expected}´"
                     )
                 }
             }
@@ -2452,7 +2449,7 @@ impl fmt::Display for Finding {
             ),
             Self::UnderivableFolderMatrix { directory, .. } => write!(
                 formatter,
-                "{directory}: folder derives no valid test matrix label; rename the folder or deactivate `projection.test-matrices-current` for its owner"
+                "{directory}: folder derives no valid test matrix label; rename the folder so the derived label begins with a letter and uses lowercase letters, digits and hyphens"
             ),
             Self::MintlessHead { head, location } => {
                 write!(
@@ -2575,10 +2572,11 @@ impl fmt::Display for Finding {
                 target,
                 parts,
                 reason,
+                ..
             } => {
                 write!(
                     formatter,
-                    "{target} is not what {parts} assembles into: {reason}"
+                    "{target}: publication from {parts} is stale: {reason}"
                 )
             }
             Self::DraftAssemblyWrite {
@@ -2599,13 +2597,9 @@ impl fmt::Display for Finding {
             } => match location {
                 Some(location) => write!(
                     formatter,
-                    "{location}: {text} takes {path} to {found} {family}, and the list accounts for {registered}; \
-                     a burn list may only shrink here; growth the tree already holds is recorded through the append mode"
+                    "{location}: {text} is over the limit: {path} has {found} {family}, {registered} allowed"
                 ),
-                None => write!(
-                    formatter,
-                    "{path} holds {found} {family} and the list accounts for {registered}; a burn list may only shrink here; growth the tree already holds is recorded through the append mode"
-                ),
+                None => write!(formatter, "{path}: {found} {family}, {registered} allowed"),
             },
             Self::StaleBurnEntry {
                 family,
@@ -2615,11 +2609,10 @@ impl fmt::Display for Finding {
                 location,
             } => write!(
                 formatter,
-                "{location}: the list accounts for {registered} {family} in {path}, where {found} now stand; \
-                 a row leaves the list in the commit that empties it"
+                "{location}: {path} has {found} {family}, {registered} registered"
             ),
             Self::UnusedAllowanceCapacity {
-                root,
+                root: _,
                 owner,
                 policy,
                 subject,
@@ -2628,7 +2621,7 @@ impl fmt::Display for Finding {
                 location,
             } => write!(
                 formatter,
-                "{location}: {owner}/{policy} allowance {} permits {maximum}, but {observed} stand; run superloop-lint burn --write --root {root} --owner {owner} --policy {policy}",
+                "{location}: {owner}/{policy} permits {maximum} for {} and uses {observed}",
                 {
                     let fields = subject
                         .fields
@@ -2675,7 +2668,7 @@ impl fmt::Display for Finding {
                 location,
             } => write!(
                 formatter,
-                "{location}: test {asset} of {owner} does not say what it shows (profile.claims-conform). Begin its documentation with one sentence naming the condition and the result its assertions check. If another test already says this and has a claim label, cite that label instead, alone on the line directly above the test label, with acute accents (U+00B4): (´claim:AREA:NAME´)"
+                "{location}: test {asset} of {owner} has no claim statement"
             ),
             Self::DefectiveClaimLine {
                 owner,
@@ -2712,7 +2705,10 @@ impl fmt::Display for Finding {
                 found,
                 location,
             } => {
-                write!(formatter, "{location}: the test index of {path} {cause}")?;
+                write!(
+                    formatter,
+                    "{location}: the test index of {path} is stale: {cause}"
+                )?;
                 if let (Some(expected), Some(found)) = (expected, found) {
                     write!(
                         formatter,
@@ -2727,7 +2723,7 @@ impl fmt::Display for Finding {
                 location,
             } => write!(
                 formatter,
-                "{location}: the test matrix of {path} under {label} is not what its folder's labels say it is"
+                "{location}: the matrix in {path} under {label} is stale"
             ),
             Self::RepeatedFolderMatrix {
                 path,
@@ -2766,8 +2762,7 @@ impl fmt::Display for Finding {
             ),
             Self::DanglingGeneratedCitation { label, location } => write!(
                 formatter,
-                "{location}: generated citation of {label} resolves nowhere: \
-                 the register is stale or its generator wrote a citation of nothing — regenerate the projection"
+                "{location}: generated citation of {label} resolves nowhere"
             ),
             Self::BareGeneratedOccurrence { label, location } => write!(
                 formatter,
@@ -2803,17 +2798,16 @@ impl fmt::Display for Finding {
                     "{location}: the {program} program pins a value, and the declaration of {identity} carries none"
                 ),
             },
-            Self::MissingConstantPin { expected, location } => write!(
-                formatter,
-                "{location}: the derivation gives {expected}, and no such pin stands beneath the identity"
-            ),
+            Self::MissingConstantPin { expected, location } => {
+                write!(formatter, "{location}: the pin for {expected} is missing")
+            }
             Self::WrongConstantPin {
                 expected,
                 found,
                 location,
             } => write!(
                 formatter,
-                "{location}: the pin reads {found}, and the derivation gives {expected}"
+                "{location}: the pin reads {found} and should read {expected}"
             ),
             Self::UnwarrantedConstantPin {
                 label,
@@ -2850,17 +2844,14 @@ impl fmt::Display for Finding {
             ),
             Self::UntrackedPath { path } => write!(
                 formatter,
-                "corpus universe: {path}: this path stands in the checkout but is not tracked and no ignore row removes it; track it or cover it with an ignore row"
+                "corpus universe: {path}: this path stands in the checkout but is not tracked and no ignore row removes it; track it if intended, or move the stray file outside the checkout"
             ),
             Self::MissingTrackedPath { path } => write!(
                 formatter,
                 "corpus universe: {path}: version control tracks this path but the checkout does not hold it"
             ),
             Self::UnaccountedPath { path } => {
-                write!(
-                    formatter,
-                    "owner partition: {path}: unaccounted after exclusion preprocessing"
-                )
+                write!(formatter, "{path}: this path has no owner")
             }
             Self::MultiplyAccountedPath {
                 path,
@@ -3155,7 +3146,7 @@ mod tests {
             location: Location::new(path, "citation", 0),
             citing_owner: "LOCAL".into(),
             minting_owner: owner.into(),
-            reason: "blocked".into(),
+            reason: crate::ImportObstacle::Declaration,
         };
         assert_eq!(
             finding("a.md", "TRANSPORT").allowance_subject(),
@@ -3351,13 +3342,11 @@ mod tests {
             serde_json::to_string(&missing).expect("serialize"),
             baseline
         );
-        let message = missing.to_string();
-        assert!(
-            message.contains("ci/test_build.py:1:1: Python test test_build_ok of owner PROJECTA")
-        );
+        let message = ReportedFinding::from(missing).message;
+        assert!(message.contains("ci/test_build.py:1:1: Python test test_build_ok"));
         assert!(message.contains("´test:integration:test-build-ok´"));
         assert!(message.contains("last nonblank line of its docstring"));
-        assert!(message.contains("fix --profile test"));
+        assert!(!message.contains("fix --profile test"));
         let wrong = Finding::WrongInventoryLabel {
             expected,
             found: Label::parse("test:integration:old-name").expect("wrong label"),

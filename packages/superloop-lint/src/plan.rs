@@ -83,7 +83,6 @@ pub struct ExecutionPlan {
 
 /// Root reach can be classified only after workspace ownership is compiled.
 fn refuse_structural_root_rows(
-    root: &Path,
     snapshot: &Snapshot,
     workspace: &WorkspacePlan,
     adoption: &Adoption,
@@ -94,7 +93,7 @@ fn refuse_structural_root_rows(
         .filter(|row| row.target == snapshot.root_owner())
         .collect();
     if rows.is_empty()
-        || crate::layers::derive_reach(root, workspace.packages(), adoption)
+        || crate::layers::derive_reach(workspace, adoption)
             .structural_root()
             .is_none()
     {
@@ -137,7 +136,7 @@ impl ExecutionPlan {
         let corpus = CorpusPlan::compile(root, universe, ignore);
         let partition = PartitionPlan::compile(snapshot.partitions(), &corpus);
         let topology = TopologyPlan { corpus, partition };
-        let workspace = WorkspacePlan::compile(root);
+        let workspace = WorkspacePlan::discover(root, topology.corpus().base());
         let activations = ActivationPlan::compile(&snapshot);
         let publications = PublicationPlan::compile(&snapshot);
         let labels = LabelPlan::compile(
@@ -147,7 +146,7 @@ impl ExecutionPlan {
             &activations,
             &publications,
         );
-        refuse_structural_root_rows(root, &snapshot, &workspace, labels.adoption())?;
+        refuse_structural_root_rows(&snapshot, &workspace, labels.adoption())?;
         let names = snapshot.declared_owner_names();
         let imported_packages: Vec<_> = snapshot
             .normalized_imports()
@@ -744,6 +743,7 @@ pub enum PathParticipation {
 /// Every materialized path enters the corpus over its bytes.
 #[derive(Debug)]
 pub struct CorpusPlan {
+    skip_worktree: BTreeSet<BytePath>,
     universe: UniverseKind,
     base: Vec<BytePath>,
     missing: BTreeSet<BytePath>,
@@ -756,8 +756,30 @@ pub struct CorpusPlan {
 }
 
 impl CorpusPlan {
+    /// A preview can use the readable subset, but must carry listing failures.
+    pub(crate) fn listing_failures(&self) -> Vec<Finding> {
+        let mut failures: Vec<_> = self
+            .findings
+            .iter()
+            .filter(|finding| matches!(finding, Finding::TraversalFailure { .. }))
+            .cloned()
+            .collect();
+        if failures.is_empty()
+            && self.base().is_empty()
+            && self.universe() != UniverseKind::AsWritten
+        {
+            failures.push(Finding::TraversalFailure {
+                path: ".".to_owned(),
+                message: "Git lists no tracked file here. Stage the project files and retry."
+                    .to_owned(),
+            });
+        }
+        failures
+    }
+
     pub(crate) fn compile(root: &Path, universe: UniverseKind, ignore: &[IgnoreRow]) -> Self {
-        let (base, missing, findings) = materialize(root, universe, ignore);
+        let mut skip_worktree = BTreeSet::new();
+        let (base, missing, findings) = materialize(root, universe, ignore, &mut skip_worktree);
         let mut ignored = BTreeSet::new();
         let mut participating = BTreeSet::new();
         let mut natives = BTreeMap::new();
@@ -785,9 +807,18 @@ impl CorpusPlan {
             }
         }
 
+        skip_worktree.retain(|path| {
+            crate::pattern::native_path(path).is_none_or(|file| {
+                !root
+                    .join(file)
+                    .symlink_metadata()
+                    .is_ok_and(|entry| entry.is_file())
+            })
+        });
         let native = natives.values().cloned().collect();
 
         Self {
+            skip_worktree,
             universe,
             base,
             missing,
@@ -798,6 +829,10 @@ impl CorpusPlan {
             ignored_by,
             findings,
         }
+    }
+
+    pub(crate) fn skips_worktree(&self, path: &BytePath) -> bool {
+        self.skip_worktree.contains(path)
     }
 
     /// The declared universe authority.
@@ -964,39 +999,62 @@ impl PartitionPlan {
 }
 
 /// Workspace packages and the findings made while discovering them.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct WorkspacePlan {
     packages: Vec<Package>,
     findings: Vec<Finding>,
+    graph_failures: Vec<Finding>,
+    manifests: BTreeMap<PathBuf, toml::Table>,
 }
 
 impl WorkspacePlan {
+    #[cfg(test)]
     pub(crate) fn compile(root: &Path) -> Self {
-        let mut packages = Vec::new();
-        let mut findings = Vec::new();
-        let mut seen_directories = BTreeSet::new();
+        Self::discover(root, &[])
+    }
 
-        if !root.join("Cargo.toml").is_file() {
-            return Self { packages, findings };
-        }
-
-        let Some(manifest) = Self::read_manifest(root, Path::new("."), &mut findings) else {
-            return Self { packages, findings };
-        };
-
-        let members = manifest
+    fn members(manifest: &toml::Table) -> Vec<toml::Value> {
+        let mut members = manifest
             .get("workspace")
             .and_then(|workspace| workspace.get("members"))
-            .and_then(toml::Value::as_array);
+            .and_then(toml::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if manifest.contains_key("package") {
+            members.push(toml::Value::String(".".to_owned()));
+        }
 
-        let Some(members) = members else {
-            findings.push(Finding::TraversalFailure {
-                path: "Cargo.toml".to_owned(),
-                message: "the root manifest declares no workspace members".to_owned(),
-            });
-            return Self { packages, findings };
+        members
+    }
+
+    fn discover(root: &Path, tracked: &[BytePath]) -> Self {
+        if matches!(root.join("Cargo.toml").symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            && !tracked
+                .iter()
+                .any(|entry| entry.as_bytes() == b"Cargo.toml")
+        {
+            return Self::default();
+        }
+
+        let mut packages = Vec::new();
+        let mut findings = Vec::new();
+        let mut manifests = BTreeMap::new();
+        let mut graph_failures = Vec::new();
+        let mut seen_directories = BTreeSet::new();
+
+        let Some(manifest) =
+            Self::read_manifest(root, Path::new(""), &mut findings, &mut graph_failures)
+        else {
+            return Self {
+                packages,
+                findings,
+                graph_failures,
+                manifests,
+            };
         };
 
+        manifests.insert(PathBuf::new(), manifest);
+        let members = Self::members(&manifests[Path::new("")]);
         for member in members {
             let Some(member) = member.as_str() else {
                 findings.push(Finding::TraversalFailure {
@@ -1006,8 +1064,27 @@ impl WorkspacePlan {
                 continue;
             };
 
+            let Some(normalized) = Self::normalize(Path::new(member)) else {
+                let failure = Finding::TraversalFailure {
+                    path: "Cargo.toml".into(),
+                    message: format!(
+                        "Workspace member {member} leaves the project. Use a project-relative directory."
+                    ),
+                };
+                findings.push(failure.clone());
+                graph_failures.push(failure);
+                continue;
+            };
+            let member = normalized.to_str().unwrap_or(member);
             let directories = if Self::is_member_glob(member) {
-                let directories = Self::expand_member_glob(root, member);
+                let previous = graph_failures.len();
+                let directories = Self::expand_member_glob(
+                    root,
+                    &member.replace(std::path::MAIN_SEPARATOR, "/"),
+                    &mut graph_failures,
+                );
+                Self::missing_members(member, tracked, &directories, &mut graph_failures);
+                findings.extend_from_slice(&graph_failures[previous..]);
                 if directories.is_empty() {
                     findings.push(Finding::TraversalFailure {
                         path: "Cargo.toml".to_owned(),
@@ -1025,18 +1102,23 @@ impl WorkspacePlan {
                 if !seen_directories.insert(directory.clone()) {
                     continue;
                 }
-
-                let Some(member_manifest) = Self::read_manifest(root, &directory, &mut findings)
-                else {
-                    continue;
-                };
-                let name = member_manifest
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    manifests.entry(directory.clone())
+                {
+                    let Some(member) =
+                        Self::read_manifest(root, &directory, &mut findings, &mut graph_failures)
+                    else {
+                        continue;
+                    };
+                    slot.insert(member);
+                }
+                let name = manifests[&directory]
                     .get("package")
                     .and_then(|package| package.get("name"))
                     .and_then(toml::Value::as_str);
 
                 match name {
-                    Some(name) => packages.push(Package::new(name, Self::normalize(&directory))),
+                    Some(name) => packages.push(Package::new(name, directory)),
                     None => findings.push(Finding::TraversalFailure {
                         path: crate::pattern::display_path(&Self::manifest_path(&directory)),
                         message: "the manifest declares no package name".to_owned(),
@@ -1047,7 +1129,52 @@ impl WorkspacePlan {
 
         packages.sort();
 
-        Self { packages, findings }
+        Self {
+            packages,
+            findings,
+            graph_failures,
+            manifests,
+        }
+    }
+
+    // Directory iteration cannot see tracked packages omitted by a sparse checkout.
+    fn missing_members(
+        member: &str,
+        tracked: &[BytePath],
+        directories: &[PathBuf],
+        graph_failures: &mut Vec<Finding>,
+    ) {
+        for path in tracked {
+            let Some(native) = crate::pattern::native_path(path) else {
+                continue;
+            };
+            if native.file_name().is_none_or(|name| name != "Cargo.toml") {
+                continue;
+            }
+            let Some(parent) = native.parent() else {
+                continue;
+            };
+            if !directories.iter().any(|directory| directory == parent)
+                && parent.components().count() == Path::new(member).components().count()
+                && Path::new(member)
+                    .iter()
+                    .zip(parent.iter())
+                    .all(|(component, name)| {
+                        name.to_str().is_some_and(|value| {
+                            component
+                                .to_str()
+                                .is_some_and(|pattern| Self::glob_component_matches(pattern, value))
+                        })
+                    })
+            {
+                graph_failures.push(Finding::TraversalFailure {
+                    path: path.display(),
+                    message: format!(
+                        "tracked manifest matching {member} is absent or not a regular file"
+                    ),
+                });
+            }
+        }
     }
 
     /// Whether a member uses only the supported `*` and `?` glob syntax.
@@ -1059,34 +1186,72 @@ impl WorkspacePlan {
     }
 
     /// Expand a supported member glob to manifest-bearing directories.
-    fn expand_member_glob(root: &Path, pattern: &str) -> Vec<PathBuf> {
+    fn expand_member_glob(root: &Path, pattern: &str, failures: &mut Vec<Finding>) -> Vec<PathBuf> {
         let mut directories = vec![PathBuf::new()];
-
+        let mut failed = |path: &Path, error: std::io::Error| {
+            failures.push(Finding::TraversalFailure {
+                path: crate::pattern::display_path(path),
+                message: error.to_string(),
+            });
+        };
         for component in pattern.split('/') {
             if component.contains('*') || component.contains('?') {
-                let mut matched_directories = Vec::new();
+                let mut next = Vec::new();
                 for directory in &directories {
-                    let Ok(entries) = fs::read_dir(root.join(directory)) else {
-                        continue;
+                    let entries = match crate::observation::destination::read_path(
+                        root,
+                        &root.join(directory),
+                    )
+                    .and_then(std::fs::read_dir)
+                    {
+                        Ok(entries) => entries,
+                        Err(error) => {
+                            failed(directory, error);
+                            continue;
+                        }
                     };
-                    matched_directories.extend(entries.filter_map(Result::ok).filter_map(
-                        |entry| {
-                            let name = entry.file_name();
-                            let name = name.to_str()?;
-                            (Self::glob_component_matches(component, name) && entry.path().is_dir())
-                                .then(|| directory.join(name))
-                        },
-                    ));
+                    for entry in entries {
+                        let entry = match entry {
+                            Ok(entry) => entry,
+                            Err(error) => {
+                                failed(directory, error);
+                                continue;
+                            }
+                        };
+                        let name = entry.file_name();
+                        let Some(name) = name.to_str() else { continue };
+                        if !name.eq_ignore_ascii_case(".git")
+                            && Self::glob_component_matches(component, name)
+                        {
+                            let path = directory.join(name);
+                            match entry.metadata() {
+                                Ok(meta) if meta.is_dir() => next.push(path),
+                                Err(error) => failed(&path, error),
+                                Ok(_) => {}
+                            }
+                        }
+                    }
                 }
-                directories = matched_directories;
+                directories = next;
             } else {
                 for directory in &mut directories {
                     directory.push(component);
                 }
             }
         }
-
-        directories.retain(|directory| root.join(directory).join("Cargo.toml").is_file());
+        directories.retain(|directory| {
+            let path = directory.join("Cargo.toml");
+            match crate::observation::destination::read_path(root, &root.join(&path))
+                .and_then(std::fs::metadata)
+            {
+                Ok(meta) => meta.is_file(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => {
+                    failed(&path, error);
+                    false
+                }
+            }
+        });
         directories.sort();
         directories.dedup();
         directories
@@ -1128,17 +1293,22 @@ impl WorkspacePlan {
         root: &Path,
         directory: &Path,
         findings: &mut Vec<Finding>,
+        graph_failures: &mut Vec<Finding>,
     ) -> Option<toml::Table> {
         use crate::observation::{WorkCounter as Counter, add_work};
         let _stage = crate::observation_span!("reader.manifest").entered();
         let relative = Self::manifest_path(directory);
+        let mut failed = |finding: Finding| {
+            graph_failures.push(finding.clone());
+            findings.push(finding);
+        };
         add_work(Counter::ReadAttempts, 1);
         add_work(Counter::ReadConfigurationAttempts, 1);
-        let text = match fs::read_to_string(root.join(&relative)) {
+        let text = match crate::observation::destination::read_text(root, &root.join(&relative)) {
             Ok(text) => text,
             Err(error) => {
                 add_work(Counter::ReadFailures, 1);
-                findings.push(Finding::TraversalFailure {
+                failed(Finding::TraversalFailure {
                     path: crate::pattern::display_path(&relative),
                     message: error.to_string(),
                 });
@@ -1157,7 +1327,7 @@ impl WorkspacePlan {
             Err(error) => {
                 add_work(Counter::ParseFailures, 1);
                 add_work(Counter::ParseTomlFailures, 1);
-                findings.push(Finding::TraversalFailure {
+                failed(Finding::TraversalFailure {
                     path: crate::pattern::display_path(&relative),
                     message: error.to_string(),
                 });
@@ -1167,21 +1337,34 @@ impl WorkspacePlan {
     }
 
     fn manifest_path(directory: &Path) -> PathBuf {
-        Self::normalize(directory).join("Cargo.toml")
+        directory.join("Cargo.toml")
     }
 
-    fn normalize(directory: &Path) -> PathBuf {
-        if directory == Path::new(".") {
-            PathBuf::new()
-        } else {
-            directory.to_path_buf()
-        }
+    fn normalize(directory: &Path) -> Option<PathBuf> {
+        crate::layers::join_relative(Path::new(""), directory)
+    }
+
+    // Only failed reads and parses cost the graph a manifest. Workspace
+    // shape belongs to discovery, including an empty workspace table.
+    pub(crate) fn graph_failures(&self) -> &[Finding] {
+        &self.graph_failures
+    }
+
+    pub(crate) fn manifest(&self, directory: &Path) -> Option<&toml::Table> {
+        self.manifests.get(directory)
     }
 
     /// Workspace members ordered by crate name.
     #[must_use]
     pub fn packages(&self) -> &[Package] {
         &self.packages
+    }
+
+    fn source_package(&self, path: &Path) -> Option<&Package> {
+        self.packages()
+            .iter()
+            .filter(|package| path.starts_with(package.directory()))
+            .max_by_key(|package| package.directory().components().count())
     }
 
     /// Failures encountered during generic manifest discovery.
@@ -1377,7 +1560,7 @@ impl LabelPlan {
             .filter_map(|path| {
                 add_work(Counter::ReadAttempts, 1);
                 add_work(Counter::ReadOriginalAttempts, 1);
-                match fs::read_to_string(root.join(path)) {
+                match crate::observation::destination::read_text(root, &root.join(path)) {
                     Ok(text) => {
                         add_work(Counter::FilesRead, 1);
                         let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
@@ -1401,7 +1584,7 @@ impl LabelPlan {
     }
 }
 
-fn is_markdown(path: &Path) -> bool {
+pub fn is_markdown(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }
@@ -1468,6 +1651,7 @@ impl ProfilePlan {
                 .native_paths()
                 .iter()
                 .filter(|path| is_profile_source(package, path))
+                .filter(|path| workspace.source_package(path) == Some(package))
                 .cloned()
                 .collect();
             paths.sort();
@@ -1480,16 +1664,11 @@ impl ProfilePlan {
         }
 
         let mut constant_sources = Vec::new();
-
         for (path, owner) in topology.partition().attribution() {
             let Some(native) = topology.corpus().natives().get(path) else {
                 continue;
             };
-            let package = workspace
-                .packages()
-                .iter()
-                .filter(|package| native.starts_with(package.directory()))
-                .max_by_key(|package| package.directory().components().count());
+            let package = workspace.source_package(native);
             let relative = package
                 .and_then(|package| native.strip_prefix(package.directory()).ok())
                 .unwrap_or(native);
@@ -1514,6 +1693,7 @@ impl ProfilePlan {
                 .filter(|path| path.starts_with(&production))
                 .filter(|path| !path.starts_with(&tests))
                 .filter(|path| is_rust(path))
+                .filter(|path| workspace.source_package(path) == Some(package))
                 .cloned()
                 .collect();
             paths.sort();
@@ -1572,7 +1752,7 @@ impl ProfilePlan {
     }
 }
 
-fn is_profile_source(package: &Package, path: &Path) -> bool {
+pub fn is_profile_source(package: &Package, path: &Path) -> bool {
     is_rust(path)
         && ["src", "tests"]
             .iter()
@@ -1833,6 +2013,14 @@ impl DependencyPlan {
         }
     }
 
+    /// Only a cited-owner prerequisite needs edges from the selected owner.
+    pub(crate) fn needs_citations(&self, owner: Option<&str>) -> bool {
+        self.requirements.iter().any(|edge| {
+            matches!(edge.owner, RequiredOwner::Cited)
+                && owner.is_none_or(|name| name == edge.requiring.owner)
+        })
+    }
+
     /// Dependency findings instantiated by the cited-owner relation.
     #[must_use]
     pub fn verify(&self, citations: &[CitedEdge]) -> Vec<Finding> {
@@ -1996,25 +2184,27 @@ fn materialize(
     root: &Path,
     universe: UniverseKind,
     ignore: &[IgnoreRow],
+    skip_worktree: &mut BTreeSet<BytePath>,
 ) -> (Vec<BytePath>, BTreeSet<BytePath>, Vec<Finding>) {
     match universe {
         UniverseKind::GitTracked => {
-            let (base, findings) = git_tracked(root);
+            let (base, findings) = read_index(root, skip_worktree);
             (base, BTreeSet::new(), findings)
         }
         UniverseKind::AsWritten => {
             let (base, findings) = as_written(root);
             (base, BTreeSet::new(), findings)
         }
-        UniverseKind::TrackedExclusive => tracked_exclusive(root, ignore),
+        UniverseKind::TrackedExclusive => tracked_exclusive(root, ignore, skip_worktree),
     }
 }
 
 fn tracked_exclusive(
     root: &Path,
     ignore: &[IgnoreRow],
+    skip_worktree: &mut BTreeSet<BytePath>,
 ) -> (Vec<BytePath>, BTreeSet<BytePath>, Vec<Finding>) {
-    let (base, mut findings) = git_tracked(root);
+    let (base, mut findings) = read_index(root, skip_worktree);
     let (checkout, walk_findings) = walk_as_written(root, true);
     findings.extend(walk_findings);
 
@@ -2042,11 +2232,16 @@ fn tracked_exclusive(
 /// Enumerate repository paths in their recorded bytes, retaining traversal refusals.
 #[must_use]
 pub fn git_tracked(root: &Path) -> (Vec<BytePath>, Vec<Finding>) {
+    read_index(root, &mut BTreeSet::new())
+}
+
+fn read_index(
+    root: &Path,
+    skip_worktree: &mut BTreeSet<BytePath>,
+) -> (Vec<BytePath>, Vec<Finding>) {
     let mut findings = Vec::new();
-    let output = match std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "-z"])
+    let output = match superloop_publication_profile::git(root)
+        .args(["ls-files", "-t", "-z"])
         .output()
     {
         Ok(output) if output.status.success() => output.stdout,
@@ -2068,12 +2263,15 @@ pub fn git_tracked(root: &Path) -> (Vec<BytePath>, Vec<Finding>) {
             return (Vec::new(), findings);
         }
     };
-    tracked_records(&output)
+    tracked_records(&output, skip_worktree)
 }
 
-/// Parse nonempty NUL-delimited records from `git ls-files -z`; a refused
+/// Parse tagged NUL-delimited records from `git ls-files -t -z`; a refused
 /// record becomes a traversal failure named by its reversible byte display.
-fn tracked_records(output: &[u8]) -> (Vec<BytePath>, Vec<Finding>) {
+fn tracked_records(
+    output: &[u8],
+    skip_worktree: &mut BTreeSet<BytePath>,
+) -> (Vec<BytePath>, Vec<Finding>) {
     let mut paths = Vec::new();
     let mut findings = Vec::new();
 
@@ -2081,10 +2279,22 @@ fn tracked_records(output: &[u8]) -> (Vec<BytePath>, Vec<Finding>) {
         .split(|&byte| byte == 0)
         .filter(|record| !record.is_empty())
     {
-        match BytePath::from_bytes(record.to_vec()) {
-            Ok(path) => paths.push(path),
-            Err(defect) => findings.push(Finding::TraversalFailure {
+        let [tag, b' ', name @ ..] = record else {
+            findings.push(Finding::TraversalFailure {
                 path: crate::pattern::reversible(record),
+                message: "missing git ls-files status".into(),
+            });
+            continue;
+        };
+        match BytePath::from_bytes(name.to_vec()) {
+            Ok(path) => {
+                if *tag == b'S' {
+                    skip_worktree.insert(path.clone());
+                }
+                paths.push(path);
+            }
+            Err(defect) => findings.push(Finding::TraversalFailure {
+                path: crate::pattern::reversible(name),
                 message: defect.to_string(),
             }),
         }
@@ -2139,7 +2349,7 @@ fn collect_as_written(
             }
         };
         let child = relative.join(entry.file_name());
-        if skip_git && child == Path::new(".git") {
+        if skip_git && entry.file_name().eq_ignore_ascii_case(".git") {
             continue;
         }
         let file_type = match entry.file_type() {
@@ -2180,11 +2390,9 @@ fn byte_path(path: &Path) -> Result<BytePath, String> {
 
 #[cfg(not(unix))]
 fn byte_path(path: &Path) -> Result<BytePath, String> {
-    let text = path
-        .to_str()
+    let bytes = crate::pattern::path_bytes(path)
         .ok_or_else(|| String::from("the native path is not text"))?;
-
-    BytePath::from_bytes(text.as_bytes().to_vec()).map_err(|error| error.to_string())
+    BytePath::from_bytes(bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -2655,7 +2863,10 @@ mod tests {
     /// ´test:unit:a-refused-record-is-named-in-the-reversible-display´
     #[test]
     fn a_refused_record_is_named_in_the_reversible_display() {
-        let (paths, findings) = tracked_records(b"docs/a.md\0docs/../opaque\xff.md\0");
+        let (paths, findings) = tracked_records(
+            b"H docs/a.md\0H docs/../opaque\xff.md\0",
+            &mut BTreeSet::new(),
+        );
 
         assert_eq!(paths, [path("docs/a.md")]);
         let [Finding::TraversalFailure { path, message }] = findings.as_slice() else {
@@ -3029,18 +3240,34 @@ mod tests {
     fn expands_workspace_member_globs_in_path_order() {
         let root = TempDir::new().expect("temporary root");
         write_workspace(root.path(), "\"packages/*\"");
+        fs::create_dir(root.path().join(".git")).expect("metadata");
+        let mut errors = Vec::new();
+        let _children = WorkspacePlan::expand_member_glob(root.path(), "*", &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
         write_package(root.path(), "packages/zeta", "same-name");
         write_package(root.path(), "packages/alpha", "same-name");
 
         assert_eq!(
-            WorkspacePlan::expand_member_glob(root.path(), "packages/*"),
+            WorkspacePlan::expand_member_glob(root.path(), "packages/*", &mut Vec::new()),
             vec![
                 PathBuf::from("packages/alpha"),
                 PathBuf::from("packages/zeta")
             ]
         );
 
+        #[cfg(unix)]
+        {
+            fs::rename(root.path().join("packages"), root.path().join("members")).expect("move");
+            fs::create_dir(root.path().join("members/notes")).expect("ordinary directory");
+            std::os::unix::fs::symlink("members", root.path().join("packages"))
+                .expect("local alias with a non-package directory");
+        }
         let planned = WorkspacePlan::compile(root.path());
+        assert!(WorkspacePlan::normalize(Path::new("../sibling")).is_none());
+        assert_eq!(
+            WorkspacePlan::normalize(Path::new("./packages/alpha")).expect("local member"),
+            PathBuf::from("packages/alpha")
+        );
         assert_eq!(
             planned.packages(),
             [
@@ -3326,6 +3553,38 @@ mod tests {
         assert_eq!(planned.heads_validated(), legacy.heads_validated());
     }
 
+    fn verify_nested_test_package() {
+        let fixture = execution_fixture();
+        let root = fixture.path();
+        write_fixture(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"tests/helper\", \"src/tools\"]\n[package]\nname = \"aaa\"\n",
+        );
+        write_package(root, "tests/helper", "zzz");
+        write_package(root, "src/tools", "tools");
+        write_fixture(root, "src/tools/src/lib.rs", "");
+        write_fixture(root, "tests/helper/src/lib.rs", "");
+        crate::test_support::track_all(root);
+        let plan =
+            ExecutionPlan::compile(root, crate::snapshot::configuration(root)).expect("plan");
+        let nested = plan
+            .profiles()
+            .sources()
+            .iter()
+            .find(|row| row.path() == Path::new("tests/helper/src/lib.rs"))
+            .expect("nested test");
+        assert_eq!(nested.package_directory(), Path::new("tests/helper"));
+        let constants: Vec<_> = plan
+            .profiles()
+            .constant_sources()
+            .iter()
+            .filter(|row| row.path() == Path::new("src/tools/src/lib.rs"))
+            .map(super::ProfileSource::package)
+            .collect();
+        assert_eq!(constants, ["tools"]);
+    }
+
     /// The finite test, to-do, constant, commentary, and matrix projections
     /// agree row-for-row with the analyzer-owned source walks they replace.
     ///
@@ -3335,6 +3594,7 @@ mod tests {
     fn profile_plan_matches_the_current_census_sources_and_observations() {
         let fixture = execution_fixture();
         let root = fixture.path();
+        verify_nested_test_package();
         let configured = crate::snapshot::configuration(root);
         assert!(
             configured.refusals().is_empty(),

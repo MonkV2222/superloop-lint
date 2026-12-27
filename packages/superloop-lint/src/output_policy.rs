@@ -111,7 +111,7 @@ pub fn observe_python_runtime(runtime: PythonRuntime) -> Result<(), String> {
     if let Some(first) = &observations.first {
         if first != &runtime {
             let reason = format!(
-                "mixed Python reader runtimes: {} {} and {} {}",
+                "mixed Python reader runtimes: {} {} and {} {}. Use one Python runtime for the whole command.",
                 first.implementation, first.version, runtime.implementation, runtime.version
             );
             observations.mixed = Some(reason.clone());
@@ -227,6 +227,11 @@ fn version_message(identity: &BuildIdentity, version: &str) -> String {
 
 fn prepared_record(record: &output::ControlPlaneRecord) -> output::ControlPlaneRecord {
     let mut record = record.clone();
+    if record.kind == output::ControlPlaneRecordKind::TtyRefusal {
+        record.message =
+            "This command writes JSON. Add > FILE, choosing a fresh file outside the checkout."
+                .into();
+    }
     if record.kind == output::ControlPlaneRecordKind::Version
         && let Some(identity) = BUILD_IDENTITY.get()
         && let Some(output::ControlPlaneFields::Version {
@@ -431,7 +436,17 @@ pub fn reload_diagnostic_filter(debug: bool) {
 
 fn diagnostic_value(bytes: &[u8]) -> serde_json::Value {
     match serde_json::from_slice::<serde_json::Value>(bytes) {
-        Ok(value) if value.is_object() => value,
+        Ok(mut value) if value.is_object() => {
+            // Tracing's field visitor transports a scalar. Restore the typed
+            // object before the publication boundary adds the build identity.
+            if let Some(repair) = value.pointer_mut("/fields/repair")
+                && let Some(encoded) = repair.as_str()
+                && let Ok(object) = serde_json::from_str(encoded)
+            {
+                *repair = object;
+            }
+            value
+        }
         _ => serde_json::json!({
             "level": "ERROR",
             "fields": {

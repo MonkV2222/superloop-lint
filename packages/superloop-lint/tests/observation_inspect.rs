@@ -36,9 +36,13 @@ fn inspect_library_calls_keep_results_and_enter_their_stage() {
     ] {
         let run = || {
             match selector {
-                "report" => serde_json::to_value(superloop_lint::report(root.path(), None, 5)),
-                "coverage" => serde_json::to_value(superloop_lint::coverage(root.path(), 0)),
-                _ => serde_json::to_value(superloop_lint::shape(root.path())),
+                "report" => serde_json::to_value(
+                    superloop_lint::report(root.path(), None, 5).expect("inspection"),
+                ),
+                "coverage" => serde_json::to_value(
+                    superloop_lint::coverage(root.path(), 0).expect("inspection"),
+                ),
+                _ => serde_json::to_value(superloop_lint::shape(root.path()).expect("inspection")),
             }
             .expect("serialize result")
         };
@@ -64,11 +68,11 @@ fn inspect_library_calls_keep_results_and_enter_their_stage() {
         superloop_lint::configuration(root.path()),
     )
     .expect("plan");
-    let uncaptured_sites = superloop_lint::citation_sites_with_plan(&plan);
+    let uncaptured_sites = superloop_lint::citation_sites_with_plan(&plan).expect("sites");
     let captured = record_operation(
         superloop_lint::observation_profile("citation-sites"),
         Entry::LibraryRoot,
-        |_| superloop_lint::citation_sites_with_plan(&plan),
+        |_| superloop_lint::citation_sites_with_plan(&plan).expect("sites"),
     );
     assert_eq!(
         serde_json::to_value(captured.value).expect("captured"),

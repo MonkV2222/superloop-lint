@@ -177,7 +177,12 @@ fn judge(root: &Path) -> (Vec<Finding>, crate::LayerAnalysis) {
     );
     let (sources, _carrier) = index_carrier(root, &corpus(root)).read();
     let analysis = analyze(&adoption, &sources, &CodeSurface::default());
-    let (counts, findings) = verify_layers(root, &packages, &adoption, &analysis, &[]);
+    let (counts, findings) = verify_layers(
+        &crate::plan::WorkspacePlan::compile(root),
+        &adoption,
+        &analysis,
+        &[],
+    );
 
     (findings, counts)
 }
@@ -210,7 +215,12 @@ fn judge_declaring(root: &Path, rows: &[(&str, &str)]) -> (Vec<Finding>, crate::
     );
     let (sources, _carrier) = index_carrier(root, &corpus(root)).read();
     let analysis = analyze(&adoption, &sources, &CodeSurface::default());
-    let (counts, findings) = verify_layers(root, &packages, &adoption, &analysis, &declared);
+    let (counts, findings) = verify_layers(
+        &crate::plan::WorkspacePlan::compile(root),
+        &adoption,
+        &analysis,
+        &declared,
+    );
 
     (findings, counts)
 }
@@ -235,7 +245,12 @@ fn judge_with_code(root: &Path) -> (Vec<Finding>, crate::LayerAnalysis) {
     let code = CodeSurface::default().with_citations(citations);
     let (sources, _carrier) = index_carrier(root, &corpus).read();
     let analysis = analyze(&adoption, &sources, &code);
-    let (counts, findings) = verify_layers(root, &packages, &adoption, &analysis, &[]);
+    let (counts, findings) = verify_layers(
+        &crate::plan::WorkspacePlan::compile(root),
+        &adoption,
+        &analysis,
+        &[],
+    );
 
     (findings, counts)
 }
@@ -354,8 +369,12 @@ fn judge_imported_root(root: &Path) -> (Vec<Finding>, crate::LayerAnalysis, Vec<
         "validated external registries require no local activation"
     );
     let engine_codes = analysis.findings().iter().map(Finding::code).collect();
-    let (counts, findings) =
-        verify_layers(root, &packages, &adoption, &analysis, snapshot.may_cite());
+    let (counts, findings) = verify_layers(
+        &crate::plan::WorkspacePlan::compile(root),
+        &adoption,
+        &analysis,
+        snapshot.may_cite(),
+    );
     (findings, counts, engine_codes)
 }
 
@@ -373,7 +392,7 @@ fn fixture_reach(root: &Path) -> crate::layers::Reach {
         &[],
     );
 
-    derive_reach(root, &packages, &adoption)
+    derive_reach(&crate::plan::WorkspacePlan::compile(root), &adoption)
 }
 
 fn crateless_owner_fixture(declare_row: bool) -> tempfile::TempDir {
@@ -597,6 +616,28 @@ fn nested_prose_retains_other_policy_coverage() {
 /// ´test:crate:refuses-invalid-nested-corpus-declarations´
 #[test]
 fn refuses_invalid_nested_corpus_declarations() {
+    let absent = nested_fixture();
+    declare_nested(absent.path(), "DOCS", "docs/design", "Checked separately");
+    fs::remove_dir_all(absent.path().join("docs/design/.linter")).expect("omit nested snapshot");
+    let refused = crate::snapshot::configuration(absent.path());
+    let messages: Vec<_> = refused
+        .refusals()
+        .iter()
+        .flat_map(crate::Refusal::diagnostics)
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].0.as_deref(), Some("docs/design/.linter"));
+    assert!(
+        messages[0].1.contains("from .linter/owners.toml"),
+        "{messages:?}"
+    );
+    fs::remove_dir_all(absent.path().join("docs/design")).expect("omit checkout");
+    let missing = crate::snapshot::configuration(absent.path());
+    assert!(
+        matches!(missing.refusals(), [crate::Refusal::Nested { refusals, .. }]
+            if matches!(refusals.as_slice(), [crate::Refusal::MissingRoot { .. }]))
+    );
+
     for (owner, path, reason, missing, condition) in [
         (
             "UNKNOWN",
@@ -656,7 +697,9 @@ fn refuses_invalid_nested_corpus_declarations() {
             .map(|(nested_root, refusal)| refusal.render_at(&nested_root))
             .collect();
         let expected = if missing {
-            format!("{path}/.linter/policies.toml: the snapshot requires this file")
+            format!(
+                "{path}/.linter/policies.toml: the snapshot requires this file. Create or restore this file."
+            )
         } else {
             format!(".linter/owners.toml: nested[1] (owner {owner}, root {path}): {condition}")
         };
@@ -966,8 +1009,7 @@ fn resolves_a_prefixed_crateless_owner_before_checking_reach() {
         assert_eq!(analysis.mints(), 1);
         assert_eq!(analysis.citations_resolved(), 1);
         let (_, findings) = verify_layers(
-            root.path(),
-            plan.workspace().packages(),
+            plan.workspace(),
             adoption,
             &analysis,
             plan.snapshot().may_cite(),
@@ -1017,7 +1059,12 @@ fn derives_reach_from_every_dependency_table() {
         )),
         &[],
     );
-    let reach = derive_reach(root.path(), &packages, &adoption);
+    let planned = crate::plan::WorkspacePlan::compile(root.path());
+    assert_eq!(planned.findings(), &[] as &[Finding]);
+    for path in ["Cargo.toml", "packages/alpha/Cargo.toml"] {
+        fs::remove_file(root.path().join(path)).expect("lose manifest after planning");
+    }
+    let reach = derive_reach(&planned, &adoption);
 
     assert!(
         reach.reaches(&owner("index"), &owner("example-alpha")),
@@ -1032,6 +1079,10 @@ fn derives_reach_from_every_dependency_table() {
         "a library target's path declares no dependency"
     );
     assert_eq!(reach.edge_count(), 2, "two declared edges and no more");
+    write(root.path(), "Cargo.toml", "[workspace");
+    let next = crate::plan::WorkspacePlan::compile(root.path());
+    assert!(next.findings().iter().any(|finding| matches!(finding,
+            Finding::TraversalFailure { path, .. } if path == "Cargo.toml")));
 }
 
 /// A member dependency inherited from the workspace derives the edge carried
@@ -1055,7 +1106,7 @@ fn derives_an_inherited_workspace_path_dependency() {
         root.path(),
         "packages/alpha/Cargo.toml",
         "[package]\nname = \"example-alpha\"\n\n\
-             [dev-dependencies]\nexample-beta = { workspace = true }\n",
+             [target.'cfg(windows)'.dev-dependencies]\nexample-beta = { workspace = true }\n",
     );
 
     let reach = fixture_reach(root.path());
@@ -1142,7 +1193,7 @@ fn reach_is_reflexive_and_not_transitive() {
         )),
         &[],
     );
-    let reach = derive_reach(root.path(), &packages, &adoption);
+    let reach = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
 
     assert!(
         reach.reaches(&owner("example-gamma"), &owner("example-gamma")),
@@ -1914,7 +1965,7 @@ fn derives_no_edge_for_a_package_the_workspace_does_not_build() {
         )),
         &[],
     );
-    let reach = derive_reach(root.path(), &packages, &adoption);
+    let reach = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
 
     assert!(reach.crate_name_of(&owner("example-project-c")).is_none());
     assert!(!reach.reaches(&owner("example-alpha"), &owner("example-project-c")));
@@ -1945,7 +1996,7 @@ fn keeps_an_edgeless_corpus_in_the_relation() {
         )),
         &[],
     );
-    let reach = derive_reach(root.path(), &packages, &adoption);
+    let reach = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
 
     assert_eq!(reach.corpus_count(), 4, "the root and its three packages");
     assert!(reach.declared(&owner("example-gamma")).is_empty());

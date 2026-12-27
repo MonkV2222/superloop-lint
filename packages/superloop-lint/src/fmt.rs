@@ -878,6 +878,9 @@ fn markdown_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, FormatError> {
             let entry = entry.map_err(|error| {
                 FormatError::at(&path, format_args!("could not read an entry: {error}"))
             })?;
+            if entry.file_name().eq_ignore_ascii_case(".git") {
+                continue;
+            }
             let file_type = entry.file_type().map_err(|error| {
                 FormatError::at(&entry.path(), format_args!("could not inspect: {error}"))
             })?;

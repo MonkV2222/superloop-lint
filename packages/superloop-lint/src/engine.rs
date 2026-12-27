@@ -48,13 +48,8 @@
 //!
 //! # One space, whatever the kind and whatever the surface
 //!
-//! The owner's ruling of 2026-08-20 settles what the two carriers come to: a
-//! label is citable from either surface, and it makes no difference what kind it
-//! is or which surface minted it. So the citations the code carrier harvests
-//! join the ones the prose carrier harvests, in one held list resolved against
-//! one set of registries. There is no per-kind clause anywhere below, and that
-//! is the point — a rule that named kinds would have to be revised by every
-//! profile added after it.
+//! Citations in code and prose enter the same registry lookup. A profile can
+//! introduce a new label kind without changing how either carrier cites it.
 //!
 
 //! # Test index
@@ -252,10 +247,60 @@ fn render_import(syntax: Syntax, prefix: &Prefix, label: &Label) -> String {
     }
 }
 
+/// Evidence on an unresolved test label. It never enters the mint registry.
+#[derive(Debug)]
+pub enum TestHint {
+    /// An admitted, uniquely derived correction.
+    One {
+        /// Function whose standard place supplied the evidence.
+        asset: String,
+        /// File and line holding the written label.
+        site: String,
+        /// Actual mint at this asset.
+        expected: Label,
+        /// Source syntax ready for the citing site.
+        citation: String,
+    },
+    /// More than one site attests the same text.
+    Several(Vec<String>),
+}
+
+#[derive(Default)]
+struct WrittenTests<'a> {
+    sites: BTreeMap<(Owner, Label), Vec<&'a crate::profile::CoveredAsset>>,
+    duplicates: BTreeSet<(Owner, Label)>,
+}
+
+impl<'a> WrittenTests<'a> {
+    fn index(adoption: &Adoption, assets: &'a [crate::profile::CoveredAsset]) -> Self {
+        let mut result = Self::default();
+        let mut derived = BTreeSet::new();
+        for asset in assets {
+            let owner = adoption.owner_of(asset.test().path());
+            let key = (owner.clone(), asset.label().clone());
+            if !derived.insert(key.clone()) {
+                result.duplicates.insert(key);
+            }
+            if let crate::profile::Standing::Wrong(written) =
+                crate::profile::check_standard_place(asset)
+                && written.kind() == crate::profile::TEST_KIND
+            {
+                result
+                    .sites
+                    .entry((owner.clone(), written))
+                    .or_default()
+                    .push(asset);
+            }
+        }
+        result
+    }
+}
+
 /// The result of checking a carrier.
 #[derive(Debug)]
 pub struct Analysis {
     graph: ReferenceGraph,
+    test_hints: BTreeMap<Location, TestHint>,
     findings: Vec<Finding>,
     imports: Vec<ImportSite>,
     sources_scanned: usize,
@@ -279,6 +324,15 @@ pub struct ResolvedCitation {
 }
 
 impl Analysis {
+    /// Advice for this citation, when a covered test explains the miss.
+    #[must_use]
+    pub(super) fn test_hint(&self, issue: &Finding) -> Option<&TestHint> {
+        let Finding::UnresolvedCitation { location, .. } = issue else {
+            return None;
+        };
+        self.test_hints.get(location)
+    }
+
     /// All resolved sites, without the graph's enclosing-mint restriction.
     #[must_use]
     pub fn resolutions(&self) -> &[ResolvedCitation] {
@@ -416,7 +470,11 @@ pub fn analyze_with_data_policy<'a>(
     engine.hold_data_citations(data);
     {
         let _stage = crate::observation_span!("labels.resolve").entered();
-        engine.resolve();
+        let complete = !engine
+            .findings
+            .iter()
+            .any(|finding| crate::application::failed_graph_input(finding).is_some());
+        engine.resolve(if complete { &code.tests } else { &[] });
         add_work(Counter::ResolutionRequests, engine.resolution_requests);
         add_work(Counter::ResolutionFailures, engine.resolution_failures);
     };
@@ -450,6 +508,7 @@ struct Engine<'a> {
     head_subscription: Option<crate::subscribe::Subscription<'a>>,
     reach: Option<(&'a crate::layers::Reach, &'a [crate::snapshot::ReachRow])>,
     graph: ReferenceGraph,
+    test_hints: BTreeMap<Location, TestHint>,
     registries: BTreeMap<Owner, BTreeMap<Label, NodeIndex>>,
     mints_by_source: BTreeMap<PathBuf, Vec<(usize, NodeIndex)>>,
     citations: Vec<HeldCitation>,
@@ -477,6 +536,7 @@ impl<'a> Engine<'a> {
             head_subscription: None,
             reach: None,
             graph: ReferenceGraph::new(),
+            test_hints: BTreeMap::new(),
             registries: BTreeMap::new(),
             mints_by_source: BTreeMap::new(),
             citations: Vec::new(),
@@ -829,8 +889,10 @@ impl<'a> Engine<'a> {
     }
 
     /// Pass two: resolve every citation against the completed registries.
-    fn resolve(&mut self) {
+    fn resolve(&mut self, tests: &[crate::profile::CoveredAsset]) {
+        let written = std::cell::OnceCell::new();
         for held in std::mem::take(&mut self.citations) {
+            let start = self.findings.len();
             match held.occurrence.form() {
                 Form::Mint => {}
                 Form::SameOwnerCitation => self.resolve_same_owner(&held),
@@ -848,7 +910,109 @@ impl<'a> Engine<'a> {
                     self.resolve_import(&held, &prefix);
                 }
             }
+
+            // Resolution has already had its say. Only a plain unresolved
+            // citation can acquire evidence, never a blocked or exact import.
+            if let Some(Finding::UnresolvedCitation {
+                label,
+                location,
+                imported,
+                inactive_prose: false,
+            }) = self.findings.get(start)
+                && label.kind() == crate::profile::TEST_KIND
+                && !tests.is_empty()
+            {
+                let (owner, prefix) = if let Some((_, prefix)) = imported {
+                    let Some(owner) = self.adoption.owner_of_prefix(prefix) else {
+                        continue;
+                    };
+                    if self.reach.is_some_and(|(reach, rows)| {
+                        crate::layers::import_obstacle(
+                            reach,
+                            self.adoption,
+                            rows,
+                            &held.owner,
+                            owner,
+                            held.occurrence.syntax(),
+                        )
+                        .is_some()
+                    }) {
+                        continue;
+                    }
+                    (owner, Some(prefix))
+                } else {
+                    (&held.owner, None)
+                };
+                let index = written.get_or_init(|| WrittenTests::index(self.adoption, tests));
+                if let Some(hint) = self.test_hint(index, owner, prefix, &held) {
+                    self.test_hints.insert(location.clone(), hint);
+                }
+            }
         }
+    }
+
+    fn test_hint(
+        &self,
+        index: &WrittenTests<'_>,
+        owner: &Owner,
+        prefix: Option<&Prefix>,
+        held: &HeldCitation,
+    ) -> Option<TestHint> {
+        let location = held.occurrence.location();
+        let candidates = index
+            .sites
+            .get(&(owner.clone(), held.occurrence.label().clone()))?;
+        let [asset] = candidates.as_slice() else {
+            return Some(TestHint::Several(
+                candidates
+                    .iter()
+                    .map(|asset| {
+                        let test = asset.test();
+                        format!(
+                            "{}:{}",
+                            crate::pattern::display_path(test.path()),
+                            test.location().line()
+                        )
+                    })
+                    .collect(),
+            ));
+        };
+        let expected = asset.label();
+        let target = self.lookup(owner, expected)?;
+        let mint = &self.graph[target];
+        if self.adoption.imported().contains_key(owner)
+            || !mint.derived
+            || &mint.location != asset.test().location()
+            || index
+                .duplicates
+                .contains(&(owner.clone(), expected.clone()))
+        {
+            return None;
+        }
+        let citation = if location.is_data() {
+            if prefix.is_some() {
+                format!("{owner}::{expected}")
+            } else {
+                expected.to_string()
+            }
+        } else if let Some(prefix) = prefix {
+            render_import(held.occurrence.syntax(), prefix, expected)
+        } else {
+            match held.occurrence.syntax() {
+                Syntax::Prose => format!("(\u{60}{expected}\u{60})"),
+                Syntax::Code => format!("({ACUTE}{expected}{ACUTE})"),
+            }
+        };
+        let line = asset.test().doc()?.last_line();
+        Some(TestHint::One {
+            expected: expected.clone(),
+            asset: asset.test().function().to_owned(),
+            site: format!(
+                "{}:{line}",
+                crate::pattern::display_path(asset.test().path())
+            ),
+            citation,
+        })
     }
 
     /// Prefer a minting owner the citing site may actually reach.
@@ -857,7 +1021,7 @@ impl<'a> Engine<'a> {
         held: &HeldCitation,
         excluded: &Owner,
         label: &Label,
-    ) -> Option<(Owner, Option<&'static str>)> {
+    ) -> Option<(Owner, Option<crate::layers::ImportObstacle>)> {
         let candidates = self
             .registries
             .iter()
@@ -928,7 +1092,7 @@ impl<'a> Engine<'a> {
                         location: held.occurrence.location().clone(),
                         citing_owner: held.owner.as_str().to_owned(),
                         minting_owner: minting_owner.as_str().to_owned(),
-                        reason: reason.to_owned(),
+                        reason,
                     };
                 }
                 let suggestion = if held.occurrence.location().is_data() {
@@ -996,7 +1160,7 @@ impl<'a> Engine<'a> {
                         location,
                         citing_owner: held.owner.as_str().to_owned(),
                         minting_owner: minting_owner.as_str().to_owned(),
-                        reason: reason.to_owned(),
+                        reason,
                     });
             } else {
                 self.findings
@@ -1080,6 +1244,7 @@ impl<'a> Engine<'a> {
 
         Analysis {
             graph: self.graph,
+            test_hints: self.test_hints,
             findings: self.findings,
             imports: self.imports,
             sources_scanned,

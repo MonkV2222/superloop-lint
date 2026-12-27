@@ -18,6 +18,205 @@ Source evidence is compiled into the executable. `source_tree` identifies the ch
 
 Build and install this standalone linter using the [repository release procedure](../../README.md#build-and-install-a-release). When qualifying a tools release, keep its `superloop-pack` cut compatible with the linter's identity envelope and strict citation-sites reader.
 
+## First check · `sec:indexlinter:first-check`
+
+Run `superloop-lint check --help` for the setup entry point. The examples below use a POSIX shell and run from the project directory throughout. Put `superloop-lint`, Git and Python 3 on PATH. Selected Python tests need a `python3` that supports isolated mode, string AST constants, end positions and the syntax under inspection. See [Python test reading](#python-test-reading). The first command creates a new temporary directory. Stay there for the demonstration. This example tracks one Rust package, writes its test matrix, then checks the result.
+
+```sh
+demo=$(mktemp -d) && cd "$demo" || exit 1
+git init -q
+mkdir -p .linter src
+cat > Cargo.toml <<'EOF'
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2021"
+EOF
+cat > src/lib.rs <<'EOF'
+/// Doubles a small number.
+pub fn twice(n: u8) -> u16 { u16::from(n) * 2 }
+
+/// The double of three is six.
+/// ´test:unit:double-three´
+#[test]
+fn double_three() { assert_eq!(twice(3), 6); }
+EOF
+cat > .linter/shape.toml <<'EOF'
+namespace = "org.example.linter.shape"
+version = [1, 0, 0]
+universe = "git-tracked"
+ignore = []
+EOF
+cat > .linter/owners.toml <<'EOF'
+namespace = "org.example.linter.owners"
+version = [1, 0, 0]
+root_owner = "DEMO"
+owners = ["DEMO"]
+partitions = [{ name = "all", owner = "DEMO", pattern = '*PATHCHAR' }]
+may_cite = []
+EOF
+cat > .linter/environments.toml <<'EOF'
+namespace = "org.example.linter.environments"
+version = [1, 0, 0]
+reserved_kinds = ["test"]
+reserved_extensions = []
+environments = [{ environment = "Section", kind = "sec" }, { environment = "Table", kind = "tab" }]
+extensions = []
+EOF
+cat > .linter/policies.toml <<'EOF'
+namespace = "org.example.linter.policies"
+version = [1, 0, 0]
+policies = [
+  { owner = "DEMO", policy = "labels.mints-well-formed" },
+  { owner = "DEMO", policy = "profile.tests-conform" },
+  { owner = "DEMO", policy = "projection.test-matrices-current" },
+]
+EOF
+cat > .linter/lists.toml <<'EOF'
+namespace = "class.linter.lists"
+version = [1, 0, 0]
+[DEMO."labels.mints-well-formed"]
+allowances = []
+[DEMO."profile.tests-conform"]
+allowances = []
+[DEMO."projection.test-matrices-current"]
+allowances = []
+EOF
+git add .linter Cargo.toml src/lib.rs
+created=$(mktemp)
+superloop-lint project --root . --write >"$created"
+git add src/README.md
+git -c user.name=Demo -c user.email=demo@example.org -c commit.gpgsign=false commit -qm "Start the example"
+result=$(mktemp)
+superloop-lint check --root . >"$result"
+check_exit=$?
+echo "$check_exit"
+if [ "$check_exit" = 0 ] || [ "$check_exit" = 3 ]; then
+  python3 -c 'import json, sys
+print(json.load(sys.stdin)["failures"])' <"$result"
+fi
+```
+
+Expect two zeroes, the exit status and the number of failures. The five tracked declaration files in `.linter` answer five questions. Shape selects the files. Owners assigns each path to one partition and names the root carrier. The environment file maps document heads to label kinds. The policy file activates checks by owner. Each activation needs its own table in the lists file. In a partition, `*PATHCHAR` matches zero or more path characters, including slashes, spaces and non-ASCII bytes. Git must know the new paths before the check can see them.
+
+**In an existing project**, stay in the same shell and return to your project’s root. If it has no declarations, copy just the five TOML files from the example’s `.linter` directory.
+
+```sh
+mkdir -p .linter && cp "$demo"/.linter/*.toml .linter/
+```
+
+Keep your package manifest and sources. Replace `DEMO` in owners, policies and lists with one uppercase owner name. In shape, keep the tracked universe. If no check should read vendored files, replace `ignore = []` in `.linter/shape.toml` with this row.
+
+```toml
+ignore = [{ name = "vendored", pattern = '%s"vendor/" *PATHCHAR' }]
+```
+
+In owners, give that owner the whole tree with `*PATHCHAR`. Keep the environment file as written for ordinary Markdown.
+
+Begin with just `labels.mints-well-formed` in policies and its one table in lists. Stage the declarations and any new files you want checked. Run `check` as above. Each owner and policy together form a maintenance pair. To keep today’s eligible findings temporarily, inspect the audit, append only for that pair and review the diff before committing it.
+
+```sh
+audit=$(mktemp)
+superloop-lint burn --audit --owner DEMO --policy labels.mints-well-formed >"$audit"
+cat "$audit"
+```
+
+If you approve the remaining exceptions, run the following commands with your owner name. Repair any finding that the policy cannot admit.
+
+```sh
+accepted=$(mktemp)
+superloop-lint burn --append --owner DEMO --policy labels.mints-well-formed >"$accepted"
+git diff -- .linter/lists.toml
+cat "$accepted"
+```
+
+### Choose a policy · `sec:indexlinter:choose-a-policy`
+
+Add the activation to `.linter/policies.toml` and the matching owner and policy table to `.linter/lists.toml`. For a policy that admits typed exceptions, start its table with `allowances = []`. The table shows prerequisites for the same owner.
+
+|Policy|What it checks|Requires|
+|------|--------------|--------|
+|`labels.mints-well-formed`|Label syntax|None|
+|`profile.tests-conform`|Derived test labels|`labels.mints-well-formed`|
+|`projection.test-matrices-current`|Folder test tables|`profile.tests-conform`|
+|`projection.test-indexes-current`|In-file test tables|`profile.tests-conform`|
+|`profile.claims-conform`|Test statements|`labels.mints-well-formed` and `profile.tests-conform`|
+
+### Read a refusal · `sec:indexlinter:read-a-refusal`
+
+Keep the report outside the checkout. Use a fresh file for each invocation, even for previews. The linter refuses to print direct JSON to a terminal. Help needs no redirection. If you passed `--root`, edit paths relative to that directory. Otherwise the command uses the current directory. Run suggested argument arrays from the directory in which you ran the original command.
+
+- Exit 0 means the check passed. Inspect warnings in the report.
+- Exit 1 means the command could not answer. Read the JSON lines on stderr. For a missing declaration directory, select the directory containing `.linter` or create the five files above.
+- Exit 2 means the arguments were refused. Read the command’s help.
+- Exit 3 means the check completed with failures. Read `findings` in the report. Start with the file and location in the first message.
+
+A refusal on stderr puts its advice in `fields.repair`. For a finding with `repair.kind` equal to `edit`, make the change in the message. If the text is absent, the diagnosis itself gives the edit. An optional `preview_argv` previews a follow-up writer. For `command`, run `argv` directly. For `accept`, first read the whole selected maintenance pair. Both arrays start with the executable. For `none`, inspect the reported input before choosing an edit. Keep each argument intact, including spaces in paths. A build can publish a stable report and an empty success stamp together with `--write-report FILE --write-stamp FILE`. A failing verdict still publishes its report. Only success refreshes the stamp.
+
+### Correct a test · `sec:indexlinter:correct-a-test`
+
+The first two lines below rename `double_three` to `twice_three`. To fix the label manually, check after the rename. Replace just the final documentation line with `/// ´test:unit:twice-three´`. The delimiters are acute accents. Keep the sentence above it. To try the sweep, leave the old label in place after renaming the function. Stage the rename so you can undo just the sweep. In a real project, stage only the intended changes. Review which files the preview covers. The writer can fix some sites while refusing others. Inspect the diff, repeat the check and repair any remaining sites.
+
+```sh
+sed 's/fn double_three/fn twice_three/' src/lib.rs >src/new.rs
+mv src/new.rs src/lib.rs
+git add src/lib.rs
+preview=$(mktemp)
+superloop-lint fix --profile test --root . >"$preview"
+python3 -c 'import json, sys
+for row in json.load(sys.stdin)["findings"]:
+    print(row["message"])' <"$preview"
+cat "$preview"
+```
+
+After reviewing the preview, apply the sweep. The check can exit 3 because the rename left the generated matrix stale. Follow the next section to refresh it.
+
+```sh
+changes=$(mktemp)
+superloop-lint fix --profile test --root . --write >"$changes"
+git diff
+result=$(mktemp)
+superloop-lint check --root . >"$result"
+python3 -c 'import json, sys
+for row in json.load(sys.stdin)["findings"]:
+    print(row["message"])' <"$result"
+```
+
+If you meant a different test, check its documented label before editing the citation. Pass `--allow-dirty` to `fix` only if you intend to review a mixed diff. To reduce a limit after fixing the listed sites, use `burn --audit` for the same owner and policy and review the proposed reduction before running `burn --write`.
+
+### Refresh a matrix · `sec:indexlinter:refresh-a-matrix`
+
+The package name supplies `demo`. Its `src` folder contributes unit tests. The writer creates `src/README.md` on request and derives this matrix from the test above.
+
+```md
+## Unit test matrix · `tab:demo:unit-test-matrix`
+
+**Table (Unit test matrix)**
+
+|Test|Area|Claim|
+|----|----|-----|
+|(`test:unit:double-three`)||The double of three is six.|
+```
+
+To cite the matrix in a Markdown paragraph, write ``(`tab:demo:unit-test-matrix`)``. After changing a name or folder level, check citations to the old label. Rows and cells must match in order. Cell padding, outer pipes and delimiter width or alignment can vary. Keep tabs out of the delimiter. If the README is missing, `project --write` can bootstrap it. Track it and any new parts before rechecking. Write ``\|`` for a literal pipe even inside a code span in a table cell. The checker compares indexes and pins byte for byte.
+
+Preview by omitting `--write`. Review the preview before regenerating. Assembly applies to projects declaring parts.
+
+```sh
+preview=$(mktemp)
+superloop-lint project --root . >"$preview"
+cat "$preview"
+changes=$(mktemp)
+superloop-lint project --root . --write >"$changes"
+git diff
+assembly=$(mktemp)
+superloop-lint assemble --root . >"$assembly"
+cat "$assembly"
+result=$(mktemp)
+superloop-lint check --root . >"$result"
+cat "$result"
+```
+
 ## Overview · `sec:indexlinter:readme-overview`
 
 Configuration discovery lists `.linter/` once and refuses a directory or entry read error with its location. Restore access and rerun the command; an unreadable entry is never treated as an absent declaration. Unknown entry names are reported in sorted order.
@@ -41,9 +240,9 @@ Every judging command result carries its wall time as top-level `elapsed_micros`
 Package attribution follows the declared partition's attribution of the package manifest, uses the declared root owner for the root package and carrier, and falls back to package-derived ownership only for uncovered packages; test, claim and todo profiles census only packages whose attributed owners activate their respective policies, and test and todo fixes use those same selections.
 
 ```sh
-superloop-lint check --root . | jq .
-superloop-lint coverage --root . | jq .
-superloop-lint project --root . --write | jq .
+superloop-lint check --root . >"$(mktemp)"
+superloop-lint coverage --root . >"$(mktemp)"
+superloop-lint project --root . --write >"$(mktemp)"
 ```
 
 ## Declared TOML citations
@@ -86,14 +285,26 @@ version = [1, 0, 0]
 classes = ["date", "commit-id", "path", "relative-link"]
 path_roots = ["src", "docs"]
 file_suffixes = ["rs", "md", "toml"]
-words = ["cargo", "release branch"]
+words = ["/home", "/var/home"]
 patterns = [{ name = "compiler-code", pattern = '%s"E0" 3DIGIT' }]
 
 [owners.PROJECTA.refused]
 use = "abstract"
 ```
 
-The owner also needs a singleton `[PROJECTA."labels.refused-patterns"]` table with `allowances = []` in `.linter/lists.toml`. A counted row names a finding and its exact matched text, for example `{ finding = "refused_word", text = "cargo", maximum = 1 }`; a `refused_pattern` row also names `pattern`. Review `burn --audit`, then use `burn --append --owner PROJECTA --policy labels.refused-patterns` to record accepted occurrences. `burn --write` lowers or removes stale capacity after complete observation. The policy reads participating Markdown prose, including unlabelled text, table cells, blockquotes, single-backtick text and relative link destinations. It does not judge whether a sentence is abstract enough when no configured expression appears.
+Add ``[PROJECTA."labels.refused-patterns"]`` with ``allowances = []`` to ``.linter/lists.toml``. These words match literal roots. A placeholder such as ``/home/NAME`` and a query such as ``?folder=/var/home`` can both count. Use a portable example such as ``~/notes`` where possible. If one mention of the first root must stay, review the entire owner’s matches. With only that occurrence left, append records the following table.
+
+```toml
+[PROJECTA."labels.refused-patterns"]
+allowances = [{ finding = "refused_word", text = "/home", maximum = 1 }]
+```
+
+```sh
+superloop-lint burn --audit --owner PROJECTA --policy labels.refused-patterns >"$(mktemp)"
+superloop-lint burn --append --owner PROJECTA --policy labels.refused-patterns >"$(mktemp)"
+```
+
+The count covers the whole owner. Review the diff for other increases. A `refused_pattern` row also names `pattern`. A maintenance write lowers or removes stale capacity after complete observation. The policy reads participating Markdown prose, including unlabelled text, table cells, blockquotes, single-backtick text and relative links.
 
 The finding codes are `refused_date`, `refused_commit_id`, `refused_path`, `refused_relative_link`, `refused_word` and `refused_pattern`. Fenced and indented code, double-backtick displays, label mints and citations, documentation comments and imported owners are outside this policy; family-keyed allowance lists are unavailable. Dates use title-case English months without a trailing abbreviation period, `YYYY-MM-DD` optionally followed by `T` and `HH:MM[:SS[.fraction]]Z`, or a standalone UTC time of that shape. Commit ids require lowercase hexadecimal with at least one `a`–`f`; bare ids must be 40 characters. A token of one digit `1`–`9`, one lowercase `e`, then one or more digits is treated as a normalized scientific-notation numeral in both forms. Actual commit ids of that exact shape, along with all-digit and uppercase ids, are accepted false negatives. Ids with leading zeros or a multi-digit mantissa, such as `00415e3`, still match. A dotted token with at least three identifier-shaped components is conservatively excluded without a slash or explicit relative prefix. Bare wildcard globs such as `*.md` are excluded, while a bracketed filename such as `foo[1].rs` remains a path candidate because brackets can be literal filename characters. Named ABNF patterns match whole letter, digit and underscore components, not punctuation-bearing tokens.
 
@@ -120,7 +331,7 @@ def test_build_ok():
 
 Python reading requires a working `python3` on `PATH` that supports isolated mode, string-valued AST constants, source end positions and the reader's JSON protocol. It uses only Python's standard library; corpus dependencies and test framework installation are unnecessary. The interpreter must understand the source syntax in the files the command reads. A failed census or citation read stops publication with the source path and reader cause; repair the reader and retry. A syntax error returned by a working reader remains an ordinary source finding. Burn maintenance skips an affected allowance pair, publishes its result and exits 3 after a late citation read failure; it needs `python3` when Python tests are selected. Plain `burn` needs no interpreter. In particular, `fix --profile test` reads only sources whose owners activate `profile.tests-conform`.
 
-`superloop-lint fix --profile test --root ROOT` previews a Python docstring sweep; `--write` applies it from a clean tree. A workspace discovery failure holds all Python edits. A failed test census holds Python edits for the affected owner because another file can hide a duplicate name. It leaves an already correct site byte-identical, even if its quote spelling is outside the writer's subset. It inserts a triple-double-quoted first-statement docstring in a block suite with none, adds a label line to an ordinary multiline triple-quoted docstring with a reliable source map, and replaces a wrong sole test attestation only when that final line is physically isolated. It refuses an earlier misplaced test attestation, a one-line docstring needing expansion, a one-line suite, prefixed or concatenated strings, ambiguous line endings or spans, and a final line mixing a test label with authored words. A final line with one claim occurrence beside ordinary words keeps those words and receives the new label below. The finding names the expected label and the precise limitation. Before writing, it rereads the candidate and checks test identities and expected labels, code outside docstrings, every unedited docstring's value, and the edited docstring's authored lines after removing the new label and separator or checking the replaced sole attestation. If any candidate edit is rejected, the entire file stays unchanged; repairable sites in other files still proceed. Its report keeps correct sites unchanged and earlier local refusals intact, while each tentative edit becomes a refusal naming the file's cause and that site's expected label.
+`superloop-lint fix --profile test --root ROOT` previews a Python docstring sweep; `--write` applies it after staging your changes. A workspace discovery failure holds all Python edits. A failed test census holds Python edits for the affected owner because another file can hide a duplicate name. It leaves an already correct site byte-identical, even if its quote spelling is outside the writer's subset. It inserts a triple-double-quoted first-statement docstring in a block suite with none, adds a label line to an ordinary multiline triple-quoted docstring with a reliable source map, and replaces a wrong sole test attestation only when that final line is physically isolated. It refuses an earlier misplaced test attestation, a one-line docstring needing expansion, a one-line suite, prefixed or concatenated strings, ambiguous line endings or spans, and a final line mixing a test label with authored words. A final line with one claim occurrence beside ordinary words keeps those words and receives the new label below. The finding names the expected label and the precise limitation. Before writing, it rereads the candidate and checks test identities and expected labels, code outside docstrings, every unedited docstring's value, and the edited docstring's authored lines after removing the new label and separator or checking the replaced sole attestation. If any candidate edit is rejected, the entire file stays unchanged; repairable sites in other files still proceed. Its report keeps correct sites unchanged and earlier local refusals intact, while each tentative edit becomes a refusal naming the file's cause and that site's expected label.
 
 ## Judging command output · `sec:indexlinter:judging-command-output`
 
@@ -231,7 +442,7 @@ allowances = [
 ]
 ```
 
-The example shows the far owner on a blocked crossing. Each finding kind accepts its own exact subject fields and a positive `maximum`; the decoder identifies missing, surplus and malformed fields by owner, policy and row index. An activation's prerequisites must also be active with their own lists. Lists do not activate policies or bypass declaration refusal. Within an owner-policy pair, `check` counts emitted findings with the same kind and subject across the owner's partition. The first `maximum` remain visible with `tolerated: true`; excess findings fail. A row whose maximum exceeds the complete current observation fails as `unused_allowance_capacity` and directs `burn --write`. Subjectless findings and freshness policies cannot be tolerated. Fingerprint allowance rows refuse: delete the fingerprint rows, then run `burn --append` and review the diff. Family-keyed allowance tables with rows are refused. Unsupported allowance pairs retain their typed rows with an explanation; review and remove those rows by hand.
+The example shows the far owner on a blocked crossing. Each finding kind accepts its own exact subject fields and a positive `maximum`; the decoder identifies missing, surplus and malformed fields by owner, policy and row index. An activation's prerequisites must also be active with their own lists. Lists do not activate policies or bypass declaration refusal. Within an owner-policy pair, `check` counts emitted findings with the same kind and subject across the owner's partition. The first `maximum` remain visible with `tolerated: true`; excess findings fail. A row whose maximum exceeds the complete current observation fails as `unused_allowance_capacity` and directs `burn --write`. Subjectless findings and freshness policies cannot be tolerated. The linter refuses fingerprint rows. Recover their reasons from history, replace the rows with an empty allowance list, then run `burn --audit` for that owner and policy and review each proposed exception. Family-keyed allowance tables with rows are refused. Unsupported allowance pairs retain their typed rows with an explanation; review and remove those rows by hand.
 
 Run `superloop-lint burn --audit --root . --owner VENDOR --policy labels.citations-local-resolve` to preview both directions. `burn --append` adds missing subjects and raises low maxima to observed counts; `burn --write` lowers excess maxima and removes zero rows. The exact owner and policy selectors repeat as unions and intersect across selector types. Omit them to select all admitted pairs. Audit writes nothing. Incomplete pairs keep their rows with an explanation. Each mode emits one JSON result on stdout with selected pairs, coverage, comparisons, changes, unchanged totals, skipped pairs, family census, findings, directions and before/after list digests. Write directs remaining growth to append; append directs unused capacity to write and other defects to repair. Maintenance returns 0 when no failures remain, 3 with failing findings, 1 for runtime refusal and 2 for usage. No mode reads a stdin request or writes an output receipt.
 

@@ -23,7 +23,7 @@
 use std::fs;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Public Markdown constructs retain their expected bytes and are idempotent.
@@ -741,6 +741,46 @@ fn records_every_non_guard_failure_in_check_and_write_modes() {
     );
 }
 
+#[cfg(unix)]
+fn verify_repository_walk(directory: &Path) {
+    let repo = directory.join("checkout/project");
+    fs::create_dir_all(&repo).expect("checkout");
+    assert!(
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-q"])
+            .status()
+            .expect("git")
+            .success()
+    );
+    fs::write(repo.join("notes.md"), "# Notes\n").expect("notes");
+    fs::create_dir(repo.join("src")).expect("child");
+    if !repo.join(".GiT").exists() {
+        fs::create_dir(repo.join(".GiT")).expect("case variant");
+        fs::write(repo.join(".GiT/invalid.md"), [0xff]).expect("unreadable metadata");
+    }
+    std::os::unix::fs::symlink(directory.join("checkout"), directory.join("alias"))
+        .expect("linked checkout");
+    for path in [
+        PathBuf::from("."),
+        directory.join("alias/project"),
+        PathBuf::from("../notes.md"),
+    ] {
+        let cwd = if path.starts_with("..") {
+            repo.join("src")
+        } else {
+            repo.clone()
+        };
+        let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .current_dir(cwd)
+            .args(["fmt", "--check"])
+            .arg(path)
+            .output()
+            .expect("format");
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
 /// An unreadable directory aborts discovery before either formatter mode enters
 /// its per-file loop, so even an earlier reflowable file remains unchanged and
 /// no report is emitted. On uid 0 the test returns early because mode bits
@@ -757,6 +797,8 @@ fn records_every_non_guard_failure_in_check_and_write_modes() {
 #[test]
 fn traversal_failure_aborts_before_any_file_is_formatted() {
     let root = tempfile::tempdir().expect("temporary directory");
+    #[cfg(unix)]
+    verify_repository_walk(root.path());
     if permissions_cannot_deny_access(
         root.path(),
         "uid 0 can traverse a mode-000 directory, so this test cannot produce a traversal failure",

@@ -5,7 +5,7 @@ use super::{
     BTreeMap, CoveredAsset, CoveredConstant, ExecutionPlan, Finding, MatrixFolder, OwnerNames,
     Path, PathBuf, ProjectReport, ProjectionOutcome, ProjectionWritePlan, ReportedFinding,
     Severity, Subscription, analyze_constants, assets_by_folder, by_source, committed_index, cover,
-    fs, planned_folders, take_planned_census, take_planned_constant_census, verify_indexes,
+    planned_folders, take_planned_census, take_planned_constant_census, verify_indexes,
     verify_planned_matrices, write_index, write_matrix, write_pins,
 };
 #[cfg(test)]
@@ -65,10 +65,10 @@ const PREVIEW_STAGES: &[StageDescriptor] = &[
     StageDescriptor::new("project.constant", StageMode::Verify),
 ];
 
-fn read_destination(path: &Path) -> std::io::Result<String> {
+fn read_destination(root: &Path, path: &Path) -> std::io::Result<String> {
     add(Counter::ReadAttempts, 1);
     add(Counter::ReadDestinationAttempts, 1);
-    let result = fs::read_to_string(path);
+    let result = crate::observation::destination::read_text(root, path);
     match &result {
         Ok(text) => {
             add(Counter::FilesRead, 1);
@@ -134,19 +134,20 @@ fn name_skipped_matrices(
     }
 }
 
-pub(super) fn project_from_plan(
-    plan: &ProjectionWritePlan<'_>,
-    names: Option<&crate::roster::OwnerNames>,
-    write: bool,
-) -> ProjectReport {
-    let root = plan.root();
-    let packages = plan.workspace().packages().to_vec();
-    let workspace_findings = plan.workspace().findings().to_vec();
-    let (census, census_findings) = {
-        let _stage = crate::observation_span!("project.census").entered();
-        take_planned_census(root, plan.profiles().sources())
-    };
-    let runtime_check = if write {
+fn refused_projection(root: &Path, findings: Vec<Finding>) -> ProjectReport {
+    ProjectReport {
+        root: root.to_string_lossy().into_owned(),
+        write: true,
+        index: ProjectionOutcome::default(),
+        matrix: ProjectionOutcome::default(),
+        constant: ProjectionOutcome::default(),
+        failures: 1,
+        findings: findings.into_iter().map(ReportedFinding::from).collect(),
+    }
+}
+
+fn admit_projection(write: bool) -> std::io::Result<()> {
+    if write {
         let span = crate::observation_span!("project.admission");
         let result = {
             let _stage = span.clone().entered();
@@ -158,22 +159,31 @@ pub(super) fn project_from_plan(
         result
     } else {
         Ok(())
+    }
+}
+
+pub(super) fn project_from_plan(
+    plan: &ProjectionWritePlan<'_>,
+    names: Option<&crate::roster::OwnerNames>,
+    write: bool,
+) -> ProjectReport {
+    let root = plan.root();
+    let packages = plan.workspace().packages().to_vec();
+    let mut workspace_findings = plan.guard().topology().corpus().listing_failures();
+    workspace_findings.extend_from_slice(plan.workspace().findings());
+    let (census, census_findings) = {
+        let _stage = crate::observation_span!("project.census").entered();
+        take_planned_census(root, plan.profiles().sources())
     };
-    if let Err(error) = runtime_check {
+    if let Err(error) = admit_projection(write) {
         tracing::error!(target: "superloop_lint::application", %error, "projection write refused");
-        return ProjectReport {
-            root: root.to_string_lossy().into_owned(),
-            write,
-            index: ProjectionOutcome::default(),
-            matrix: ProjectionOutcome::default(),
-            constant: ProjectionOutcome::default(),
-            failures: 1,
-            findings: workspace_findings
+        return refused_projection(
+            root,
+            workspace_findings
                 .into_iter()
                 .chain(census_findings)
-                .map(ReportedFinding::from)
                 .collect(),
-        };
+        );
     }
     let (assets, cover_findings) = {
         let _stage = crate::observation_span!("project.cover").entered();
@@ -221,7 +231,29 @@ pub(super) fn project_from_plan(
     name_skipped_matrices(&mut findings, &incomplete);
     findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 
-    let reported: Vec<ReportedFinding> = findings.into_iter().map(ReportedFinding::from).collect();
+    let review_projection = findings.iter().any(needs_review);
+    let configuration_blocked = !write && !super::verify_write_guard(plan.guard()).1.is_empty();
+    let reported: Vec<ReportedFinding> = findings
+        .into_iter()
+        .map(|finding| {
+            let writable = !write
+                && projection_writable(&finding, root, &indexes, &matrices, &pins, &incomplete);
+            ReportedFinding::new(
+                finding,
+                false,
+                &crate::repair::Context {
+                    invocation: Some(crate::repair::Invocation {
+                        root,
+                        snapshot: plan.guard().snapshot(),
+                    }),
+                    writable,
+                    configuration_blocked,
+                    projection: crate::repair::Projection::admission(review_projection),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
     let failures = reported
         .iter()
         .filter(|finding| finding.severity == Severity::Failure)
@@ -238,6 +270,45 @@ pub(super) fn project_from_plan(
     }
 }
 
+pub(super) const fn needs_review(finding: &Finding) -> bool {
+    matches!(
+        finding,
+        Finding::WrongConstantPin { .. }
+            | Finding::WrongMatrixLevel { .. }
+            | Finding::DanglingGeneratedCitation { .. }
+    )
+}
+
+pub(super) fn projection_writable(
+    finding: &Finding,
+    root: &Path,
+    indexes: &Subscription<'_>,
+    matrices: &Subscription<'_>,
+    pins: &Subscription<'_>,
+    incomplete: &std::collections::BTreeSet<PathBuf>,
+) -> bool {
+    match finding {
+        Finding::StaleFolderMatrix { path, .. } | Finding::WrongMatrixLevel { path, .. } => {
+            crate::pattern::BytePath::decode(path)
+                .ok()
+                .and_then(|bytes| crate::pattern::native_path(&bytes))
+                .is_some_and(|path| {
+                    matrices.governs(&path) && !incomplete.contains(path.parent().unwrap_or(root))
+                })
+        }
+        Finding::StaleTestIndex { path, .. } => crate::pattern::BytePath::decode(path)
+            .ok()
+            .and_then(|bytes| crate::pattern::native_path(&bytes))
+            .is_some_and(|path| indexes.governs(&path)),
+        Finding::MissingConstantPin { location, .. }
+        | Finding::WrongConstantPin { location, .. } => pins.governs(location.path()),
+        Finding::DanglingGeneratedCitation { location, .. } => {
+            indexes.governs(location.path()) || matrices.governs(location.path())
+        }
+        _ => true,
+    }
+}
+
 pub(super) fn sweep_constants(
     plan: &ProjectionWritePlan<'_>,
     subscription: &Subscription<'_>,
@@ -250,15 +321,6 @@ pub(super) fn sweep_constants(
         take_planned_constant_census(root, plan.profiles().constant_sources());
     let (analysis, covered, constant_findings) = analyze_constants(&census, subscription);
 
-    let incomplete =
-        super::incomplete_packages(plan.profiles().constant_sources(), &census_findings);
-    let unknown: std::collections::BTreeSet<_> = plan
-        .profiles()
-        .constant_sources()
-        .iter()
-        .filter(|source| incomplete.contains(source.package()))
-        .map(crate::plan::ProfileSource::path)
-        .collect();
     for failure in census_findings {
         if !findings.contains(&failure) {
             findings.push(failure);
@@ -291,11 +353,6 @@ pub(super) fn sweep_constants(
     let mut by_source: BTreeMap<PathBuf, Vec<&CoveredConstant>> = BTreeMap::new();
 
     for constant in governed {
-        if constant.program() == crate::constant::Program::Impls
-            && unknown.contains(constant.path())
-        {
-            continue;
-        }
         by_source
             .entry(constant.path().to_path_buf())
             .or_default()
@@ -305,7 +362,7 @@ pub(super) fn sweep_constants(
     for (path, constants) in by_source {
         let read_result = {
             let _stage = crate::observation_span!("project.constant.read").entered();
-            read_destination(&root.join(&path))
+            read_destination(root, &root.join(&path))
         };
         let text = match read_result {
             Ok(text) => text,
@@ -324,7 +381,7 @@ pub(super) fn sweep_constants(
 
         let write_result = {
             let _stage = crate::observation_span!("project.constant.write").entered();
-            crate::observation::destination::write(root.join(&path), rewritten)
+            crate::observation::destination::write_project(root, &root.join(&path), rewritten)
         };
         if let Err(error) = write_result {
             findings.push(Finding::TraversalFailure {
@@ -355,7 +412,7 @@ pub(super) fn sweep_indexes(
             .into_iter()
             .filter(|(path, _)| path.ends_with("src/lib.rs") && subscription.governs(path))
             .filter(|(path, _)| {
-                read_destination(&root.join(path))
+                read_destination(root, &root.join(path))
                     .is_ok_and(|text| committed_index(&text).is_none())
             })
             .count();
@@ -378,7 +435,7 @@ pub(super) fn sweep_indexes(
 
         let read_result = {
             let _stage = crate::observation_span!("project.index.read").entered();
-            read_destination(&root.join(&path))
+            read_destination(root, &root.join(&path))
         };
         let text = match read_result {
             Ok(text) => text,
@@ -406,7 +463,7 @@ pub(super) fn sweep_indexes(
 
         let write_result = {
             let _stage = crate::observation_span!("project.index.write").entered();
-            crate::observation::destination::write(root.join(&path), rewritten)
+            crate::observation::destination::write_project(root, &root.join(&path), rewritten)
         };
         if let Err(error) = write_result {
             findings.push(Finding::TraversalFailure {
@@ -468,7 +525,7 @@ pub(super) fn write_one_matrix(
     let existing = {
         let _stage = crate::observation_span!("project.matrix.read").entered();
         let path = root.join(&readme);
-        match read_destination(&path) {
+        match read_destination(root, &path) {
             Ok(text) => Some(text),
             Err(error) if crate::observation::destination::absent(&path, &error) => None,
             Err(error) => {
@@ -501,7 +558,7 @@ pub(super) fn write_one_matrix(
 
     let write_result = {
         let _stage = crate::observation_span!("project.matrix.write").entered();
-        crate::observation::destination::write(root.join(&readme), written)
+        crate::observation::destination::write_project(root, &root.join(&readme), written)
     };
     if let Err(error) = write_result {
         findings.push(Finding::TraversalFailure {

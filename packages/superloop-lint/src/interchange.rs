@@ -1043,7 +1043,9 @@ fn declared_refusals(directory: &Path, files: &[&str]) -> Vec<String> {
     files
         .iter()
         .filter(|file| {
-            std::fs::read(directory.join(file)).is_ok_and(|bytes| !toml_defects(&bytes).is_empty())
+            crate::observation::destination::read_path(directory, &directory.join(file))
+                .and_then(std::fs::read)
+                .is_ok_and(|bytes| !toml_defects(&bytes).is_empty())
         })
         .map(|file| declared_refusal(file))
         .collect()
@@ -1102,7 +1104,9 @@ fn message(defect: &Defect, carrier: Carrier) -> String {
         Defect::Reserved(name) => {
             format!("{name} is reserved for the envelope and carries content")
         }
-        Defect::WrongOrder => String::from("the envelope keys stand in the wrong order"),
+        Defect::WrongOrder => String::from(
+            "the envelope keys stand in the wrong order. Put namespace first and version second, before the other keys",
+        ),
         Defect::NotWellFormed => format!("not a well-formed {} document", carrier_name(carrier)),
         Defect::RootNotObject => String::from("the document's root is not an object"),
         Defect::Duplicated(name) => format!("{name} appears more than once in the root object"),
@@ -2577,7 +2581,7 @@ mod tests {
         // The form that belongs to TOML alone, and the three parse forms.
         assert_eq!(
             message(&Defect::WrongOrder, Carrier::Toml),
-            "the envelope keys stand in the wrong order"
+            "the envelope keys stand in the wrong order. Put namespace first and version second, before the other keys"
         );
         assert_eq!(
             message(&Defect::NotWellFormed, Carrier::Toml),

@@ -20,7 +20,7 @@
 //! | [`malformed_burn_document_refuses`] | snapshot | A selected burn document that is not the declared TOML schema refuses the entire snapshot with the document path named. |
 //! | [`empty_burn_document_refuses`] | snapshot | A selected burn document with zero entries refuses the entire snapshot, preventing an activated zero scan from passing vacuously. |
 //! | [`a_declared_file_carries_the_envelope_it_requires`] | snapshot | A declared file with an absent or defective envelope refuses the command before one declaration is interpreted. Each envelope defect names its source file and its specific cause. A malformed TOML document retains the parser's refusal. |
-//! | [`an_absent_declaration_directory_refuses_with_every_missing_file`] | snapshot | A tree with no declaration directory refuses once with all five required document names in their declared order, so repairing one absence does not reveal another only on the next run. |
+//! | [`an_absent_declaration_directory_refuses_with_every_missing_file`] | snapshot | A missing root or directory has one address. An empty directory still names every member in declaration order. |
 //! | [`a_declaration_holding_only_shape_refuses_with_the_other_files`] | snapshot | A declaration directory holding only its shape document refuses once with the other four required document names in their declared order. |
 //! | [`the_declared_files_load_as_one_snapshot`] | snapshot | The declared files load as one snapshot, and the parsed value carries each declaration back: the owner list, the two pattern relations, the reach rows, the environment rows, the activated pairs and the list at each pair, together with the SPDX, envelope and file-path parameters. The claim is the whole surface loading at once rather than how many members it currently has. |
 //! | [`the_directory_is_exactly_the_declared_files`] | snapshot | The snapshot is exactly the declared filenames and no others. A file that is not there and an entry that is none of them are both refusals, because a partial load would let a command form a verdict from a configuration nobody wrote. The claim is the closed set rather than its size, which is why the seventh file joining it changes nothing here. |
@@ -1194,7 +1194,7 @@ fn a_declared_file_carries_the_envelope_it_requires() {
         ),
         (
             "version = [1, 0, 0]\nnamespace = \"org.example.linter.policies\"\n",
-            "wrong order",
+            "wrong order. Put namespace first and version second, before the other keys",
         ),
     ] {
         let refusals = written(POLICIES_FILE, &format!("{envelope}\npolicies = []\n"));
@@ -1245,15 +1245,46 @@ fn a_declared_file_carries_the_envelope_it_requires() {
     assert_eq!(refusals(&root), envelope_refusal(POLICY_INTERCHANGE_FILE));
 }
 
-/// A tree with no declaration directory refuses once with all five required
-/// document names in their declared order, so repairing one absence does not
-/// reveal another only on the next run.
+/// A missing root or directory has one address. An empty directory still
+/// names every member in declaration order.
 ///
 /// ´claim:snapshot:an-absent-declaration-refuses-with-every-missing-file´
 /// ´test:crate:an-absent-declaration-directory-refuses-with-every-missing-file´
 #[test]
 fn an_absent_declaration_directory_refuses_with_every_missing_file() {
     let root = TempDir::new().expect("a temporary root");
+    let absent = root.path().join("unavailable");
+    assert_eq!(
+        configuration(&absent),
+        Configuration::Refused(vec![Refusal::MissingRoot {
+            root: absent.clone()
+        },])
+    );
+    let directory = Refusal::MissingDirectory {
+        root: root.path().to_path_buf(),
+    };
+    assert_eq!(
+        configuration(root.path()),
+        Configuration::Refused(vec![directory.clone()])
+    );
+    assert_eq!(directory.address("").as_deref(), Some(".linter"));
+    assert_eq!(
+        directory.address("child/grandchild").as_deref(),
+        Some("child/grandchild/.linter")
+    );
+    assert!(
+        !directory
+            .render_at("child/grandchild")
+            .contains("child/.linter/owners.toml")
+    );
+    assert!(directory.render_at("").contains("check --help"));
+    assert!(!directory.render_at("x/y").contains("x/.linter/owners.toml"));
+    assert!(
+        !directory
+            .render_at("docs/design")
+            .contains("docs/.linter/owners.toml")
+    );
+    std::fs::create_dir(root.path().join(DIRECTORY)).expect("empty directory");
 
     assert_eq!(
         configuration(root.path()),
@@ -1816,7 +1847,7 @@ fn a_malformed_spdx_selection_is_refused_once_where_written() {
 
     assert_eq!(
         refused.to_string(),
-        ".linter/policy-spdx.toml: PROJECTB: identifier: a section of rows is wanted here and a singular reference stands"
+        ".linter/policy-spdx.toml: PROJECTB: identifier: a section of rows is wanted here and a singular reference stands. Replace the singular reference with named rows."
     );
     assert_eq!(refusals(&root), vec![refused]);
 }
@@ -1840,7 +1871,7 @@ fn a_malformed_interchange_selection_is_refused_once_where_written() {
 
     assert_eq!(
         refused.to_string(),
-        ".linter/policy-interchange.toml: PROJECTB: interchange-documents: a section of rows is wanted here and a singular reference stands"
+        ".linter/policy-interchange.toml: PROJECTB: interchange-documents: a section of rows is wanted here and a singular reference stands. Replace the singular reference with named rows."
     );
     assert_eq!(refusals(&root), vec![refused]);
 }
@@ -1864,7 +1895,7 @@ fn a_malformed_reference_selection_is_refused_once_where_written() {
 
     assert_eq!(
         refused.to_string(),
-        ".linter/policy-references.toml: PROJECTB: path-references: a section of rows is wanted here and a singular reference stands"
+        ".linter/policy-references.toml: PROJECTB: path-references: a section of rows is wanted here and a singular reference stands. Replace the singular reference with named rows."
     );
     assert_eq!(refusals(&root), vec![refused]);
 }
@@ -2395,7 +2426,7 @@ fn a_row_identity_and_ceiling_are_held_to_their_forms() {
             ..
         }
     )));
-    assert!(refusals(&root).iter().any(|refusal| refusal.render_at("") == ".linter/lists.toml: PROJECTB : labels.mints-well-formed: allowances rows 1, 2: fingerprint allowance rows are retired; delete all listed rows, then run superloop-lint burn --append and review the diff"));
+    assert!(refusals(&root).iter().any(|refusal| refusal.render_at("") == ".linter/lists.toml: PROJECTB : labels.mints-well-formed: allowances rows 1, 2: fingerprint allowance rows are retired; remove the listed rows, then run superloop-lint burn --audit for the named owner and policy and repair the reported findings"));
 
     let policies = "policies = [\
             { owner = \"PROJECTB\", policy = \"labels.mints-well-formed\" }, \
@@ -2763,7 +2794,7 @@ fn nested_no_file_refusal_names_corpus() {
     assert_eq!(leaves[0].1.file(), None);
     assert_eq!(
         leaves[0].1.render_at(&leaves[0].0),
-        "nested/child: no single file is at fault: class.linter.policy.spdx: policy-spdx.toml and policy-duplicate.toml both stamp this namespace"
+        "nested/child: no single file is at fault: class.linter.policy.spdx: policy-spdx.toml and policy-duplicate.toml both stamp this namespace. Merge the declarations for class.linter.policy.spdx into one file."
     );
 }
 
@@ -2783,7 +2814,9 @@ fn unreadable_policy_names_member() {
         .collect::<Vec<_>>();
     assert_eq!(
         lines,
-        [".linter/policy-spdx.toml: Is a directory (os error 21)"]
+        [
+            ".linter/policy-spdx.toml: Is a directory (os error 21). This must be readable UTF-8 text. Fix the reported cause and retry."
+        ]
     );
 }
 

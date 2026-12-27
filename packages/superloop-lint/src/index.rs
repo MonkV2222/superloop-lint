@@ -74,7 +74,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -335,7 +334,7 @@ pub fn verify_indexes(
 
         analysis.sources_covered += 1;
 
-        let Ok(text) = fs::read_to_string(root.join(&path)) else {
+        let Ok(text) = crate::observation::destination::read_text(root, &root.join(&path)) else {
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(&path),
                 message: "the source carrying a covered test could not be read".to_owned(),

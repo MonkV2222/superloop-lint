@@ -4,27 +4,15 @@
 //! The code carrier: what a package's Rust commentary contributes to the one
 //! resolution space.
 //!
-//! ADR-T-014 gives the calculus two concrete syntaxes and says nothing about
-//! one of them resolving less than the other: the well-formed environment
-//! (ADR-T-014, A calculus of documentation and source labels) reads a span the same way whichever
-//! delimiters carry it, and the total-resolution invariant
-//! (ADR-T-014, A calculus of documentation and source labels) is a statement about citations
-//! rather than about documents. The owner's ruling of 2026-08-20 makes that
-//! explicit — a label is citable from either surface, whatever kind it is — and
-//! this module is the half of that ruling the prose carrier could not supply.
+//! ADR-T-014 gives documentation and source labels the same resolution rules.
+//! A definition in prose may have its only citation in code, and a notice
+//! defined in code may have its only citation in prose. Both carriers must
+//! contribute definitions and citations before the engine resolves either.
 //!
 //! # One space, two surfaces
 //!
-//! The engine next door already holds one registry per owner and resolves every
-//! citation against it. What it lacked was reach: the registries were seeded from
-//! the test census alone, and the only carrier it harvested was Markdown. So a
-//! notice or a claim — both minted in code — could be cited by nothing, and a
-//! comment could cite nothing at all. Both halves are widened here rather than
-//! per kind, because the ruling is about the space and not about a kind: this
-//! module hands the engine every mint that stands in code, whatever profile
-//! derived or authored it, and every citation that stands in commentary,
-//! whatever kind it names.
-//!
+//! Each owner has one registry. The code reader contributes every label its
+//! profiles derive or recognize, along with citations in ordinary comments.
 //! # Commentary and the standard places
 //!
 //! A comment line carries two quite different things, and only one of them is
@@ -36,10 +24,9 @@
 //! of a covered test's documentation comment and the claim's is the line
 //! directly above it, and only those positions — read from the census — are
 //! passed over. A label-alone line anywhere else is ordinary commentary, and a
-//! citation standing in commentary is this carrier's to resolve. Reading the
-//! rule that way is what keeps one defect to one report: measured 2026-08-20,
-//! the shape-alone pass-over left a label-alone line in ordinary commentary
-//! reported by nobody, which is the silence the position-aware rule closes.
+//! citation standing in commentary is this carrier's to resolve. Only the
+//! census knows which lines a profile checks. Skipping lines by shape would
+//! leave a bare label in an ordinary comment invisible to both readers.
 //!
 //! Commentary spans are classified, never dropped: in scanned code text an
 //! opening acute declares intent to mint or cite, and its loss is an error —
@@ -100,7 +87,6 @@
 use std::borrow::Cow;
 #[cfg(test)]
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -204,6 +190,8 @@ impl CodeCitation {
 /// carrier of prose exactly as it did before any of this existed.
 #[derive(Debug, Clone, Default)]
 pub struct CodeSurface {
+    // Retain the graph census independently of test-policy subscriptions.
+    pub(super) tests: Vec<CoveredAsset>,
     mints: Vec<CodeMint>,
     citations: Vec<CodeCitation>,
 }
@@ -982,7 +970,7 @@ pub fn take_code_citations(
                 continue;
             }
 
-            match fs::read_to_string(root.join(&path)) {
+            match crate::observation::destination::read_text(root, &root.join(&path)) {
                 Ok(text) => {
                     let standing = by_source
                         .get(&path)
@@ -1016,7 +1004,7 @@ pub fn take_planned_code_citations(
     for source in sources {
         let path = source.path();
 
-        match fs::read_to_string(root.join(path)) {
+        match crate::observation::destination::read_text(root, &root.join(path)) {
             Ok(text) => {
                 let standing = by_source
                     .get(path)

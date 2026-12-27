@@ -1538,7 +1538,7 @@ pub fn regular(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> boo
 
 /// Read a selected file once its kind is known.
 pub fn read(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<String> {
-    match fs::read_to_string(root.join(relative)) {
+    match crate::observation::destination::read_text(root, &root.join(relative)) {
         Ok(text) => Some(text),
         Err(error) => {
             findings.push(Finding::TraversalFailure {
@@ -1553,7 +1553,9 @@ pub fn read(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option
 
 /// Read arbitrary file bytes, reporting rather than raising what could not be read.
 pub fn read_bytes(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<Vec<u8>> {
-    match fs::read(root.join(relative)) {
+    match crate::observation::destination::read_path(root, &root.join(relative))
+        .and_then(std::fs::read)
+    {
         Ok(bytes) => Some(bytes),
         Err(error) => {
             findings.push(Finding::TraversalFailure {
@@ -1670,6 +1672,16 @@ fn growth(list: &BurnList, row: &BurnRow, registered: usize, census: &BurnCensus
 /// key naming the family's program, so neither shape has to be told apart here.
 #[must_use]
 pub fn declared_rows(snapshot: &Snapshot, family: &str) -> Vec<RegisterRow> {
+    rows_with_pair(snapshot, family)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
+}
+
+fn rows_with_pair<'a>(
+    snapshot: &'a Snapshot,
+    family: &str,
+) -> Vec<(&'a crate::snapshot::Pair, RegisterRow)> {
     let Some(policy) = CATALOG
         .iter()
         .find(|policy| matches!(policy.observer, Observer::BurnFamily(named) if named == family))
@@ -1685,16 +1697,39 @@ pub fn declared_rows(snapshot: &Snapshot, family: &str) -> Vec<RegisterRow> {
         }
 
         if let Rows::PathCounts(counts) = held {
-            rows.extend(counts.iter().map(|count| RegisterRow {
-                path: count.path.display(),
-                count: usize::try_from(count.maximum).unwrap_or(usize::MAX),
-                kept: count.kept.clone(),
-                location: Location::new(format!("{DIRECTORY}/{LISTS_FILE}"), "", 0),
+            rows.extend(counts.iter().map(|count| {
+                (
+                    pair,
+                    RegisterRow {
+                        path: count.path.display(),
+                        count: usize::try_from(count.maximum).unwrap_or(usize::MAX),
+                        kept: count.kept.clone(),
+                        location: Location::new(format!("{DIRECTORY}/{LISTS_FILE}"), "", 0),
+                    },
+                )
             }));
         }
     }
 
     rows
+}
+
+/// Locate the declaration that supplied the count, even after a move.
+pub fn declaring_pair<'a>(
+    snapshot: &'a Snapshot,
+    finding: &Finding,
+) -> Option<&'a crate::snapshot::Pair> {
+    match finding {
+        Finding::StaleBurnEntry { family, path, .. } => rows_with_pair(snapshot, family)
+            .into_iter()
+            .find(|(_, row)| row.path() == path)
+            .map(|(pair, _)| pair),
+        Finding::UnusedAllowanceCapacity { owner, policy, .. } => snapshot
+            .lists()
+            .keys()
+            .find(|pair| pair.owner == *owner && pair.policy == *policy && pair.family.is_none()),
+        _ => None,
+    }
 }
 
 /// Verify every adopted burn list against the ratchet the snapshot declares.

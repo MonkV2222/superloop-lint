@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.37.0
+
+### Look back at your history
+
+- Upgrade before running the linter on a project you don’t fully trust. In 0.36.1 and earlier, a project could make a writing command change files outside its directory, or bring outside text into a report or a published document. It needed a link or a declared path leading out of the project. If you only ran the linter on projects without either, you are unaffected. Otherwise, compare your files with a backup and reread what you published from that project.
+- A project’s Git monitor setting could start a program when the linter queried Git. This concerns projects that reached you with their Git directory, for example in an archive. A clone does not carry the setting. Upgrade before checking unfamiliar projects. The linter now disables the monitor and on-demand object downloads. Before writing, `fix` disables clean and process commands and their required flag for its status query. If `fix --write` refuses a Git filter because its name contains `=`, rename that filter.
+- Regenerating a stale publication could erase a correction made by hand in the published document. Look through the history of your published documents for corrections that vanished and put them into the parts. `assemble --write` rewrites every stale publication, so save such corrections first. It skips a publication with another finding.
+- Sparse checkouts could lose licence, interchange and file-reference exceptions. Look for `S` in `git ls-files -t` beside paths removed from the lists. Restore lost reasons from history. Maintenance now skips an owner’s policy while one of its selected files is marked `skip-worktree` and absent. Restore the file with `git sparse-checkout disable`, or clear a mark you set yourself with `git update-index --no-skip-worktree PATH`. Review ordinary deletions before `burn --write`, which still retires their rows.
+- A missing manifest under a workspace glob could make maintenance remove a member’s Rust rows. If `burn` names a tracked manifest, restore the package, recover lost rows and reasons from history and repeat the audit.
+- A missing census declaration could make `burn --write` erase a family’s rows and reasons. If maintenance reports an undeclared surface, check the history of `.linter/lists.toml`, restore any lost rows and the named policy document, then run `burn --audit`. Audit, append and write now skip that family while comparing independent pairs.
+
+### What may newly fail
+
+- A link leading outside the project or into its Git directory is now refused where 0.36.1 followed it. For a linked document, `check` exits 3 and reports and export exit 1. Replace the link with a file or exclude its path with an ignore row in `.linter/shape.toml`. Links that stay inside the project can still be read. Project writers now refuse every link on the way to their file.
+- `project`, `fix`, `assemble` and plain `burn` could succeed without reading a file when Git’s list was damaged or empty. They now report a failure. Every mode of `burn` refuses an unavailable or empty tracked list, as do reports and export. Restore the index or stage your files, then repeat the command.
+- Ownership discovery could omit a package at the repository root. If your root manifest contains a package, rerun check and review its findings and exported labels. The package now participates even without a workspace table. Its sources under `src` and `tests` are read. If a deliberately broken fixture there fails the check, exclude it with an ignore row in `.linter/shape.toml`. Where packages overlap, the deepest package owns the file.
+- `report`, `coverage`, `shape`, `citation-sites` and `export` could exit 0 with an incomplete answer after a file listing, read or parse failed. Check earlier results with `check` on the same revision and look for `traversal_failure`, `source_parse_failure` or `unpaired_backtick`. A clean check cannot rule out a transient read failure, so regenerate registries you rely on. These commands now exit 1 and publish nothing if a required input is unavailable, including in sparse checkouts. Except for `shape`, an unmatched backtick in governed prose can also stop publication. Graph readers require declared citation inputs. Export can still publish definitions when only citation data is missing or a commentary fence is open. Repair the input named on stderr and rerun.
+- Reach discovery could lose dependencies on a second manifest read. If reach changed during a checkout, review the list diff after restoring the manifests and repeat the audit. Reach now reuses the ownership tables.
+- A dependency under `target` could be invisible on every host. If a package uses a conditional normal, build or development dependency on another member, check for a new finding where the corresponding `may_cite` row is absent. Declare the intended direct edge or remove the dependency. All hosts now read the same tables, including paths inherited from `workspace.dependencies`.
+- Package discovery could miss an omitted Python test. If Git tracks tests absent on disk, restore them before regenerating graph reports and exports. Check the message for the path.
+
+### What reads differently
+
+- `check` could report a problem without its repair or offer only an exception. Follow the edit or command in each message. If you recorded exceptions on earlier advice, run `burn --audit` and review them.
+- After a commit hook refuses, `fix --write` could refuse staged work. Both sweeps now admit staged changes and unrelated untracked files. Stage tracked edits and any new files the preview would change, then review the sweep with `git diff`.
+- Generated files could change together without notice. If a repair offers `project`, preview the full sweep and review affected pins, levels and citations before writing. A configuration refusal now takes precedence.
+- A citation hint could point at a different test from the one you intended. Check the listed sites and change the test label and its citation together only after confirming the intended test.
+- JSON now carries `repair` on reported findings and Meson census refusals and `fields.repair` on configuration refusals. Switch from comparing message strings to reading the code and repair kind. An edit without text uses the instruction in the message. Review optional writer arguments before running them. Tolerated findings ask for no change.
+- Maintenance reports replaced `directions` with `repairs`. Update scripts to show edits before exceptions. Repair the findings for the named pair, run `burn --audit` and review any remaining growth before acting on `accept`.
+
+### Smaller repairs
+
+- A broken Rust file could make a correct `impls` pin elsewhere in the package look unnecessary. If a pin disappeared, restore it and repair the source before previewing `project`. Check, preview counts and writes wait for the package’s implementations before judging those pins. Other pin programs can proceed.
+
+- A native directory separator other than `/` could prevent a tracked path from matching its partition. If a partition appears empty on such a host, keep `/` in declarations and repeat the check. Path conversion now uses `/` for comparisons and display.
+
+- A blank line in a Meson declaration or exclusion list could stop a census. If a generated list contains blank lines, rerun `census` with the original inputs. Empty lines are skipped and spaces within filenames are preserved.
+
+- Two readers could name the same TOML error twice. If their paths and causes agree, fix the file once and expect one finding.
+
+**For library callers**
+
+- The sweep outcome now keeps its preview destinations privately so the writer can check them against the index. Use `FixOutcome::default()` for an empty outcome. Check `touches_untracked` alongside `is_tree_dirty` when admitting a guarded sweep.
+- A bare `Finding` used to mix advice into its display. Use `ReportedFinding::from(finding).message` for the combined message. Read the new `repair` field or match `Repair` and take the third element of each `Refusal::diagnostics()` tuple. Update matches on stale publications, blocked imports and publication findings to account for the new fields. Publication selections expose typed problems beside their existing strings.
+- Library readers could return a partial value. Callers of report, coverage, shape and citation harvesting now receive `Result`. Propagate with `?` or handle `ReadError::Plan` and `ReadError::Reads` separately. Planned readers and citation lookups return the findings directly on failure. For export, distinguish `ExportError::Selection` from `ExportError::Reads`. Both error types implement `Display` and `Error`.
+- A missing root or declaration directory used to produce five `MissingFile` refusals. An invalid export prefix was `Malformed`. Select the directory containing `.linter` with `--root`, or follow First check in the package README. For an invalid prefix, use the example in the refusal. Update exhaustive matches on `Refusal` for `MissingRoot`, `MissingDirectory` and `MalformedExportPrefix`. Use `diagnostics()` to print the correct parent file for nested refusals. `render_at` omits an unknown parent.
+- Layer callers used to pass the root and a package slice to `derive_reach` and `verify_layers`. Pass `ExecutionPlan::workspace()` to reuse the manifests that established ownership.
+
 ## 0.36.1
 
 - `project --write` could replace a README with just a test matrix and exit successfully. Look for sudden shrinkage in `git log --stat -- "*README.md"`. Restore lost prose from the preceding revision before regenerating. Only a missing README starts from scratch. A broken Rust or Python test source also holds back its folder’s matrix.

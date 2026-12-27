@@ -69,7 +69,6 @@
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -643,7 +642,7 @@ pub fn take_todo_census(
                 continue;
             }
 
-            let text = match fs::read_to_string(root.join(&path)) {
+            let text = match crate::observation::destination::read_text(root, &root.join(&path)) {
                 Ok(text) => text,
                 Err(error) => {
                     findings.push(Finding::TraversalFailure {
@@ -680,7 +679,7 @@ pub fn take_planned_todo_census(
             continue;
         }
         let path = source.path();
-        let text = match fs::read_to_string(root.join(path)) {
+        let text = match crate::observation::destination::read_text(root, &root.join(path)) {
             Ok(text) => text,
             Err(error) => {
                 findings.push(Finding::TraversalFailure {

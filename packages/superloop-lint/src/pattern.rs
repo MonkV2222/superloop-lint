@@ -303,11 +303,21 @@ pub fn path_bytes(path: &Path) -> Option<Vec<u8>> {
     Some(path.as_os_str().as_bytes().to_vec())
 }
 
+#[cfg(any(test, not(unix)))]
+fn slash_bytes(text: &str, separator: char) -> Vec<u8> {
+    if separator == '/' {
+        text.as_bytes().to_vec()
+    } else {
+        text.replace(separator, "/").into_bytes()
+    }
+}
+
 /// A path's text bytes where native path bytes are unavailable.
 #[cfg(not(unix))]
 #[must_use]
 pub fn path_bytes(path: &Path) -> Option<Vec<u8>> {
-    path.to_str().map(|text| text.as_bytes().to_vec())
+    path.to_str()
+        .map(|text| slash_bytes(text, std::path::MAIN_SEPARATOR))
 }
 
 /// Restore a validated byte path to the platform's native relative path.
@@ -347,6 +357,10 @@ mod tests {
     /// ´test:unit:the-display-round-trips-every-path-byte´
     #[test]
     fn the_display_round_trips_every_path_byte() {
+        assert_eq!(
+            super::slash_bytes(r"lib\nested\test.rs", '\\'),
+            b"lib/nested/test.rs"
+        );
         let awkward: Vec<u8> = vec![b'a', b'/', b'b', b'\n', 0x80, b'%', b' ', 0xff, b'c'];
         let path = BytePath::from_bytes(awkward.clone()).expect("a relative path");
 

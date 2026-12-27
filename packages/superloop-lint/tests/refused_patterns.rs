@@ -82,6 +82,12 @@ fn refused_patterns_end_to_end() {
     let root = fixture();
     let (_, first) = run(root.path(), &["check"]);
     assert!(first.to_string().contains("refused_word"), "{first}");
+    assert!(
+        first["findings"][0]["repair"]["text"]
+            .as_str()
+            .expect("specific edit")
+            .contains("replace the refused word")
+    );
     assert_eq!(first["clean"], false, "{first}");
     assert_eq!(first["failures"], 1, "{first}");
     let (_, append) = run(

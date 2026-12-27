@@ -46,7 +46,6 @@
 //! | [`nested_toml_spans_locate_values_and_keep_quoted_keys_whole`] |  | The span of a nested TOML value covers exactly its source text, and a key containing a dot or a quote is shown as one quoted key. |
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 use serde::de::{MapAccess, SeqAccess, Visitor};
@@ -228,17 +227,18 @@ fn collect_parts(
         let native = Path::new(literal.as_ref()).to_path_buf();
         add_work(WorkCounter::ReadAttempts, 1);
         add_work(WorkCounter::ReadOriginalAttempts, 1);
-        let text = match fs::read_to_string(root_path.join(&native)) {
-            Ok(text) => text,
-            Err(error) => {
-                add_work(WorkCounter::ReadFailures, 1);
-                findings.push(Finding::TraversalFailure {
-                    path: crate::pattern::display_path(&native),
-                    message: format!("unreadable TOML source: {error}"),
-                });
-                continue;
-            }
-        };
+        let text =
+            match crate::observation::destination::read_text(root_path, &root_path.join(&native)) {
+                Ok(text) => text,
+                Err(error) => {
+                    add_work(WorkCounter::ReadFailures, 1);
+                    findings.push(Finding::TraversalFailure {
+                        path: crate::pattern::display_path(&native),
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
         add_work(WorkCounter::FilesRead, 1);
         let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
         add_work(WorkCounter::BytesRead, bytes);
@@ -370,7 +370,7 @@ impl Walker<'_> {
             let location = self.location(keys, node.span().start);
             if !self
                 .seen
-                .insert((self.path.to_string_lossy().into_owned(), node.span().start))
+                .insert((crate::pattern::display_path(self.path), node.span().start))
             {
                 if let Some(site) = self.sites.iter_mut().find(|site| {
                     site.occurrence.location().path() == self.path
@@ -762,14 +762,15 @@ mod tests {
         .expect("a minted document");
         track_all(root.path());
         let plan = plan(&root);
-        let exported = crate::export::citation_sites_with_plan(&plan);
+        let exported = crate::export::citation_sites_with_plan(&plan).expect("complete graph");
         assert_eq!(exported.version, [1, 0, 0]);
         assert!(exported.sites.iter().any(|site| {
             site.citing_path == std::path::Path::new("docs/edges.toml")
                 && site.label == "req:site:one"
         }));
         let label = crate::label::Label::parse("req:site:one").expect("target label");
-        let report = crate::application::report_with_plan(&plan, Some(&label), 10);
+        let report =
+            crate::application::report_with_plan(&plan, Some(&label), 10).expect("complete graph");
         assert_eq!(report.summary.citations, 0);
         assert!(
             report
@@ -827,7 +828,8 @@ mod tests {
         .expect("unpublished path");
         track_all(root.path());
         let before_cut = plan(&root);
-        let exported = crate::export::citation_sites_with_plan(&before_cut);
+        let exported =
+            crate::export::citation_sites_with_plan(&before_cut).expect("complete graph");
         assert!(exported.sites.iter().any(|site| {
             site.citing_path == std::path::Path::new("docs/edges.toml")
                 && site.label == "req:site:withheld"
@@ -878,7 +880,8 @@ mod tests {
     #[test]
     fn dependency_harvest_includes_a_declared_toml_import() {
         let root = cross_owner_fixture();
-        let edges = crate::application::harvest_citations_with_plan(&plan(&root));
+        let edges =
+            crate::application::harvest_citations_with_plan(&plan(&root)).expect("complete graph");
         assert!(edges.iter().any(|edge| {
             edge.owner == "PROJECTA"
                 && edge.target == "GENERIC"
@@ -1291,11 +1294,11 @@ mod tests {
         let plan = plan(&root);
         fs::remove_file(root.path().join("docs/edges.toml")).expect("remove after planning");
         let (_, findings) = collect(&plan);
-        assert!(
-            findings.iter().any(|finding| matches!(finding,
-            Finding::TraversalFailure { message: value, .. }
-                if value.starts_with("unreadable TOML source:") && value.contains("No such file")))
-        );
+        let cause = fs::read_to_string(root.path().join("docs/edges.toml"))
+            .expect_err("missing source")
+            .to_string();
+        assert!(findings.iter().any(|finding| matches!(finding,
+            Finding::TraversalFailure { message, .. } if message == &cause)));
     }
 
     /// When a selected TOML file belongs to another owner, ownership mismatch

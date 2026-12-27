@@ -78,6 +78,8 @@ pub struct ReportedFinding {
     pub tolerated: bool,
     /// A human-readable rendering, carried inside the JSON record.
     pub message: String,
+    /// Typed guidance for this occurrence.
+    pub repair: crate::Repair,
     /// The finding itself, tagged by its code.
     #[serde(flatten)]
     pub finding: Finding,
@@ -91,12 +93,31 @@ pub struct ReportedFinding {
 
 impl From<Finding> for ReportedFinding {
     fn from(finding: Finding) -> Self {
+        Self::new(finding, false, &crate::repair::Context::default())
+    }
+}
+
+impl ReportedFinding {
+    pub(crate) fn new(
+        finding: Finding,
+        tolerated: bool,
+        context: &crate::repair::Context<'_>,
+    ) -> Self {
+        let mut diagnosis = finding.to_string();
+        let advice = finding.repair(context, &mut diagnosis);
+        let repair = if tolerated {
+            crate::Repair::None
+        } else {
+            advice
+        };
+        let message = repair.render(diagnosis);
         Self {
             severity: finding.severity(),
-            tolerated: false,
-            message: finding.to_string(),
+            tolerated,
+            message,
+            repair,
             finding,
-            producer: None,
+            producer: context.producer,
             read_policy: None,
         }
     }
@@ -261,6 +282,29 @@ impl CheckReport {
         carrier_findings: Vec<Finding>,
         tolerated_positions: &BTreeSet<usize>,
     ) -> Self {
+        let findings: Vec<ReportedFinding> = carrier_findings
+            .into_iter()
+            .chain(analysis.findings().iter().cloned())
+            .enumerate()
+            .map(|(index, finding)| {
+                ReportedFinding::new(
+                    finding,
+                    tolerated_positions.contains(&index),
+                    &crate::repair::Context::default(),
+                )
+            })
+            .collect();
+
+        Self::from_reported(root, analysis, passes, verdicts, findings)
+    }
+
+    pub(crate) fn from_reported(
+        root: &Path,
+        analysis: &Analysis,
+        passes: Passes,
+        verdicts: Verdicts,
+        findings: Vec<ReportedFinding>,
+    ) -> Self {
         let Verdicts {
             public_pack,
             assembly,
@@ -279,17 +323,6 @@ impl CheckReport {
             index,
             matrix,
         } = passes;
-
-        let findings: Vec<ReportedFinding> = carrier_findings
-            .into_iter()
-            .chain(analysis.findings().iter().cloned())
-            .map(ReportedFinding::from)
-            .enumerate()
-            .map(|(index, mut reported)| {
-                reported.tolerated = tolerated_positions.contains(&index);
-                reported
-            })
-            .collect();
 
         let failures = findings
             .iter()
@@ -493,14 +526,18 @@ pub struct ActivationCounts {
 /// A caller that has already analysed the carrier passes its own citations
 /// instead; this is for the writing modes, which must answer the same question
 /// before they mutate and have no analysis of their own to answer it from.
-#[must_use]
-pub fn harvest_citations(root: &Path) -> Vec<CitedEdge> {
+///
+/// # Errors
+/// Returns the failures that prevented a complete answer.
+pub fn harvest_citations(root: &Path) -> Result<Vec<CitedEdge>, crate::ReadError> {
     crate::application::harvest_citations(root)
 }
 
 /// Harvest dependency citations through one already-compiled execution plan.
-#[must_use]
-pub fn harvest_citations_with_plan(plan: &ExecutionPlan) -> Vec<CitedEdge> {
+///
+/// # Errors
+/// Returns the failures that prevented a complete answer.
+pub fn harvest_citations_with_plan(plan: &ExecutionPlan) -> Result<Vec<CitedEdge>, Vec<Finding>> {
     crate::application::harvest_citations_with_plan(plan)
 }
 
@@ -649,14 +686,26 @@ pub struct GraphReport {
 /// The passes run exactly as the check runs them, because the graph a report
 /// describes must be the graph the check decided on; anything else would let a
 /// reviewer read one corpus and a gate judge another.
-#[must_use]
-pub fn report(root: &Path, label: Option<&Label>, hubs: usize) -> GraphReport {
+///
+/// # Errors
+/// Returns the failures that prevented a complete answer.
+pub fn report(
+    root: &Path,
+    label: Option<&Label>,
+    hubs: usize,
+) -> Result<GraphReport, crate::ReadError> {
     crate::application::report(root, label, hubs)
 }
 
 /// Report the reference graph through one already-compiled execution plan.
-#[must_use]
-pub fn report_with_plan(plan: &ExecutionPlan, label: Option<&Label>, hubs: usize) -> GraphReport {
+///
+/// # Errors
+/// Returns the failures that prevented a complete answer.
+pub fn report_with_plan(
+    plan: &ExecutionPlan,
+    label: Option<&Label>,
+    hubs: usize,
+) -> Result<GraphReport, Vec<Finding>> {
     crate::application::report_with_plan(plan, label, hubs)
 }
 
@@ -676,14 +725,18 @@ pub struct ShapeReport {
 }
 
 /// Report the shape of a repository root's documents and environments.
-#[must_use]
-pub fn shape(root: &Path) -> ShapeReport {
+///
+/// # Errors
+/// Returns the failures that prevented a complete answer.
+pub fn shape(root: &Path) -> Result<ShapeReport, crate::ReadError> {
     crate::application::shape(root)
 }
 
 /// Report document shape through one already-compiled execution plan.
-#[must_use]
-pub fn shape_with_plan(plan: &ExecutionPlan) -> ShapeReport {
+///
+/// # Errors
+/// Returns the failures that prevented a complete answer.
+pub fn shape_with_plan(plan: &ExecutionPlan) -> Result<ShapeReport, Vec<Finding>> {
     crate::application::shape_with_plan(plan)
 }
 
@@ -714,14 +767,21 @@ pub struct CoverageReport {
 /// The limit bounds the uncited listing alone. The intents are listed entire,
 /// because enumerating the promises nobody has kept is the whole of what this
 /// report is for.
-#[must_use]
-pub fn coverage(root: &Path, uncited: usize) -> CoverageReport {
+///
+/// # Errors
+/// Returns the failures that prevented a complete answer.
+pub fn coverage(root: &Path, uncited: usize) -> Result<CoverageReport, crate::ReadError> {
     crate::application::coverage(root, uncited)
 }
 
 /// Report claim coverage through one already-compiled execution plan.
-#[must_use]
-pub fn coverage_with_plan(plan: &ExecutionPlan, uncited: usize) -> CoverageReport {
+///
+/// # Errors
+/// Returns the failures that prevented a complete answer.
+pub fn coverage_with_plan(
+    plan: &ExecutionPlan,
+    uncited: usize,
+) -> Result<CoverageReport, Vec<Finding>> {
     crate::application::coverage_with_plan(plan, uncited)
 }
 
@@ -1352,7 +1412,8 @@ mod tests {
             json["findings"],
             serde_json::json!([{
                 "severity": "warning",
-                "message": "activation: legacy.todos: the surface declared for legacy.todos reaches no participating path",
+                "message": "activation: legacy.todos: the surface declared for legacy.todos reaches no participating path. Correct the surface to select participating paths.",
+                "repair":{"kind":"edit","text":"Correct the surface to select participating paths."},
                 "code": "vacuous_surface",
                 "policy": TODOS,
                 "domain": TODOS,

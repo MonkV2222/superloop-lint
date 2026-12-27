@@ -48,7 +48,7 @@
 //! | [`carries_every_top_level_prose_document`] | carrier | The top-level prose the corpus convention names is carried entire and not one readme of it: the readme, the instruction file and the changelog all stand at the root with no directory over them, and the register holds each. A checker that read one of the three would leave the repository's own instructions free to prescribe whatever they liked, which is the state this pins shut. |
 //! | [`leaves_an_unregistered_top_level_document_out_of_the_carrier`] | carrier | That reach is an enumeration and not a sweep of the root: a Markdown document nobody argued into the register stays outside the corpus, so widening the carrier stays a decision somebody made rather than a consequence of dropping a file at the root. |
 //! | [`carries_the_argued_documents_below_the_root`] | carrier | The enumeration is a register of documents and not of root entries: an argued document is carried at the path it was argued at, however deep, while the vendored material beside one of them stays out. So the audit this repository wrote about a vendored helper is held to the calculus and the helper it audits is not, which is the ownership split the register is enforcing here until the declaration enforces it. |
-//! | [`skips_excluded_directories`] | carrier | A tree the corpus declared away is never traversed, wherever in the tree it appears, so the corpus is the prose somebody wrote and not whatever a build happened to leave behind. The relation is the corpus's own declaration rather than a list compiled into this binary, so a tree that declares nothing is walked entire — which is the honest answer, since the removal is the corpus's to state and no walk may invent one for it. |
+//! | [`skips_excluded_directories`] | carrier | A tree the corpus declared away is never traversed, wherever in the tree it appears, so the corpus is the prose somebody wrote and not whatever a build happened to leave behind. The relation is the corpus's own declaration rather than a list compiled into this binary, so a tree that declares nothing is walked within the project boundary, since the removal is the corpus's to state and no walk may invent one for it. |
 //! | [`skips_non_markdown_files`] | carrier | Only Markdown is carried: a text file or a Rust source sitting in a carried directory contributes nothing, so what the checker reads is decided by the document's kind and not by where it was left. |
 //! | [`reaches_a_readme_at_any_depth_under_a_package`] | carrier | A readme is carried wherever it sits — beside a package's manifest, deep inside a test tree, or under the root package's own sources. The rule naming it is the filename rather than a location, so a folder documents itself where it lives instead of relocating its prose. |
 //! | [`leaves_other_markdown_under_a_source_tree_out_of_the_carrier`] | carrier | That reach admits one filename and no other document: other Markdown sitting in a source tree stays outside the corpus, so working notes beside the code are not held to the calculus. |
@@ -57,8 +57,6 @@
 //! | [`reports_a_missing_root_without_emptying_the_carrier`] | carrier | A tree that simply lacks some of the carried directories is read without complaint: the documents that are there are gathered, and no traversal failure is raised for the ones that are not. Absence is not the same as unreadability, and only the latter is a defect. |
 //! | [`reports_no_corpus_finding_of_its_own`] | carrier | A missing tracked path is reported by the corpus once; the carrier reads the remaining source and returns no read failure. Repeating the corpus finding would make the label-plan findings equality depend on the fixture's corpus being clean instead of comparing reader failures. |
 
-#[cfg(test)]
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -291,8 +289,11 @@ impl Carrier {
             .paths
             .iter()
             .cloned()
-            .filter_map(
-                |relative| match fs::read_to_string(self.root.join(&relative)) {
+            .filter_map(|relative| {
+                match crate::observation::destination::read_text(
+                    &self.root,
+                    &self.root.join(&relative),
+                ) {
                     Ok(text) => Some(Source::new(relative, text)),
                     Err(error) => {
                         findings.push(Finding::TraversalFailure {
@@ -301,8 +302,8 @@ impl Carrier {
                         });
                         None
                     }
-                },
-            )
+                }
+            })
             .collect();
 
         (sources, findings)
@@ -518,7 +519,7 @@ mod tests {
     /// it appears, so the corpus is the prose somebody wrote and not whatever a
     /// build happened to leave behind. The relation is the corpus's own
     /// declaration rather than a list compiled into this binary, so a tree that
-    /// declares nothing is walked entire — which is the honest answer, since the
+    /// declares nothing is walked within the project boundary, since the
     /// removal is the corpus's to state and no walk may invent one for it.
     ///
     /// ´claim:carrier:excluded-directories-are-never-traversed´
@@ -532,20 +533,11 @@ mod tests {
         fs::write(root.path().join("docs/target/skipped.md"), "skipped").expect("write");
         fs::write(root.path().join("docs/.git/skipped.md"), "skipped").expect("write");
 
-        // Nothing declared, nothing removed: the walk meets every document that
-        // stands, because a compiled opinion about which trees are rubbish is
-        // exactly what left with the constant.
+        // Git metadata is outside the document surface even without exclusions.
         let mut walked = paths(&carrier(root.path(), &[]));
         walked.sort();
 
-        assert_eq!(
-            walked,
-            [
-                "docs/.git/skipped.md",
-                "docs/kept.md",
-                "docs/target/skipped.md"
-            ]
-        );
+        assert_eq!(walked, ["docs/kept.md", "docs/target/skipped.md"]);
 
         // The rows say it instead, and each reaches its name wherever it stands
         // rather than only at the root the corpus happened to write it from.

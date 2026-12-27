@@ -221,7 +221,7 @@ fn catalogue_refusal_and_list_codecs_are_exact() {
 
     assert_eq!(
         refusal.to_string(),
-        ".linter/policies.toml: labels.mints-unheard-of: this binary catalogues no such policy"
+        ".linter/policies.toml: labels.mints-unheard-of: this binary catalogues no such policy. See the policy table in the package README."
     );
 
     for file in [POLICIES_FILE, "lists.toml"] {
@@ -259,6 +259,6 @@ fn catalogue_refusal_and_list_codecs_are_exact() {
 
     assert_eq!(
         wrong.to_string(),
-        ".linter/lists.toml: PROJECTA : labels.mints-well-formed: the policy selects `allowances` and the table carries `path_counts`"
+        ".linter/lists.toml: PROJECTA : labels.mints-well-formed: the policy selects `allowances` and the table carries `path_counts`. Use the selected codec in this table."
     );
 }

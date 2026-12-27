@@ -350,7 +350,7 @@ pub fn validate(assets: &[CoveredAsset]) -> (ProfileAnalysis, Vec<Finding>) {
 }
 
 /// How a covered asset stands with respect to its standard place.
-enum Standing {
+pub enum Standing {
     /// The final documentation line is exactly the derived label.
     Carried,
     /// The final documentation line carries no label of this profile.
@@ -360,7 +360,8 @@ enum Standing {
 }
 
 /// Read the standard place of one covered asset.
-fn check_standard_place(asset: &CoveredAsset) -> Standing {
+#[must_use]
+pub fn check_standard_place(asset: &CoveredAsset) -> Standing {
     let Some(doc) = asset.test.doc() else {
         return Standing::Missing(MissingLabelReason::NoDocComment);
     };

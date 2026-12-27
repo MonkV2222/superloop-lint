@@ -103,8 +103,17 @@ fn one_failed_write_keeps_the_other_publication() {
     assert!(!output.status.success());
     let record = observation::final_observation(&output);
     let stage = observation::stage_by_path(&record, &["assemble", "assemble.write"]);
-    assert_eq!(stage["outcomes"]["refused"], 1);
-    assert_eq!(stage["failures"]["mutation"], 1);
+    // Verification rejects the directory before any mutation is attempted there.
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+    assert_eq!(report["findings"][0]["code"], "traversal_failure");
+    let message = report["findings"][0]["message"]
+        .as_str()
+        .expect("diagnosis");
+    assert!(
+        message.contains("packages/project-b/docs/bad.md"),
+        "{report}"
+    );
+    assert_eq!(stage["invocations"], 1);
     assert_eq!(record["stages"][0]["outcomes"]["completed"], 1);
     assert!(root.path().join(fixtures::SPEC_TARGET).is_file());
 }

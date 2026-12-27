@@ -2,14 +2,33 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Build a read-only inventory or revision query without refreshing the
+/// index through a repository-selected monitor or an optional index write.
+#[must_use]
+pub fn git(root: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .current_dir(root)
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=",
+            "-c",
+            "submodule.recurse=false",
+        ]);
+    command
+}
+
 /// Read Git's complete tracked set, without treating ignored paths as exclusions.
 ///
 /// # Errors
 /// Returns a diagnostic if Git fails or a tracked filename is not UTF-8.
 pub fn tracked_paths(root: &std::path::Path) -> Result<Vec<String>, String> {
-    let output = std::process::Command::new("git")
+    let output = git(root)
         .args(["ls-files", "-z", "--cached"])
-        .current_dir(root)
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
@@ -92,6 +111,35 @@ pub struct Public {
     pub unpublished: Option<String>,
 }
 
+/// A selection problem, independent of its rendered words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionProblem {
+    /// A declaration must be a regular file.
+    NotFile,
+    /// Invalid native path.
+    Unsafe,
+    /// Required input absent.
+    Missing,
+    /// No row selects the file.
+    Unclassified,
+    /// Several rows select the file.
+    Overlap,
+    /// Explicit input duplicated by a selector.
+    Redundant,
+    /// Selector matches nothing.
+    Dead,
+    /// Relocation lacks its source.
+    Excluded,
+    /// Destinations coincide.
+    Collision,
+    /// Scope manifest excluded.
+    Manifest,
+    /// A selector competes with the public readme.
+    Readme,
+    /// A selection error without a known correction.
+    Other,
+}
+
 /// Measured classification of the complete tracked set.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Selection {
@@ -99,6 +147,9 @@ pub struct Selection {
     pub included: Vec<String>,
     pub excluded: usize,
     pub issues: Vec<String>,
+    /// Typed counterparts of the sorted diagnostic strings.
+    #[serde(skip)]
+    pub problems: Vec<SelectionProblem>,
 }
 
 impl Manifest {
@@ -308,7 +359,10 @@ impl Manifest {
             .filter_map(|path| {
                 engine::RelPath::new((*path).clone()).map_or_else(
                     |_| {
-                        issues.push(format!("unsafe tracked path: {path}"));
+                        issues.push((
+                            format!("unsafe tracked path: {path}"),
+                            SelectionProblem::Unsafe,
+                        ));
                         None
                     },
                     Some,
@@ -355,7 +409,10 @@ impl Manifest {
             for package in &scope.packages {
                 let path = format!("{package}/Cargo.toml");
                 if scoped_paths.contains(&&path) && self.classify_one(&path) != Some(true) {
-                    issues.push(format!("scope package manifest is not included: {path}"));
+                    issues.push((
+                        format!("scope package manifest is not included: {path}"),
+                        SelectionProblem::Manifest,
+                    ));
                 }
             }
         }
@@ -364,12 +421,12 @@ impl Manifest {
         {
             for (row, excluded, _) in &rows {
                 if !excluded && matches_path(&row.pattern, "README.md") {
-                    issues.push(format!("include selector {} selects root README.md, which public.readme {} would replace; change the row to an exclusion with a reason", row.pattern, self.public.readme));
+                    issues.push((format!("include selector {} selects root README.md, which public.readme {} would replace; change the row to an exclusion with a reason", row.pattern, self.public.readme), SelectionProblem::Readme));
                 }
             }
         }
-        selection.issues = issues;
-        selection.issues.sort();
+        issues.sort_by(|left, right| left.0.cmp(&right.0));
+        (selection.issues, selection.problems) = issues.into_iter().unzip();
         selection
     }
 
@@ -439,9 +496,21 @@ impl Manifest {
         }
     }
 
-    fn describe_issue(issue: &superloop_publication_selection::Issue) -> String {
+    fn describe_issue(
+        issue: &superloop_publication_selection::Issue,
+    ) -> (String, SelectionProblem) {
         use superloop_publication_selection::IssueKind as Kind;
-        match issue.kind {
+        let kind = match issue.kind {
+            Kind::MustExistMissing => SelectionProblem::Missing,
+            Kind::Unclassified => SelectionProblem::Unclassified,
+            Kind::MultiplyClassified => SelectionProblem::Overlap,
+            Kind::RedundantInputRule => SelectionProblem::Redundant,
+            Kind::DeadRule => SelectionProblem::Dead,
+            Kind::UnselectedRelocation => SelectionProblem::Excluded,
+            Kind::DestinationCollision => SelectionProblem::Collision,
+            _ => SelectionProblem::Other,
+        };
+        let text = match issue.kind {
             Kind::MustExistMissing => {
                 if issue.path.ends_with("/Cargo.toml") {
                     format!("missing scope package manifest: {}", issue.path)
@@ -471,7 +540,8 @@ impl Manifest {
                 "invalid publication selection: {:?}: {}",
                 issue.kind, issue.path
             ),
-        }
+        };
+        (text, kind)
     }
 }
 

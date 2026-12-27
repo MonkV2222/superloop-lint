@@ -77,8 +77,8 @@ use crate::adoption::{Adoption, Owner};
 use crate::engine::{Analysis, ImportSite};
 use crate::finding::{Finding, Location};
 use crate::occurrence::Syntax;
+use crate::plan::WorkspacePlan;
 use crate::snapshot::{DIRECTORY, OWNERS_FILE, ReachRow};
-use crate::workspace::Package;
 
 /// The dependency tables a manifest may declare a reach edge in.
 ///
@@ -216,7 +216,8 @@ impl Reach {
 
 /// Derive the reach relation from the workspace manifests.
 ///
-/// Each member's manifest is read for the three dependency tables. An entry
+/// Read normal, development and build dependencies at the top level and
+/// under every target. Conditions are deliberately host independent. An entry
 /// carrying a `path` key becomes an edge to whichever member that path resolves
 /// to. An entry carrying `workspace = true` is first resolved through the root
 /// manifest's `[workspace.dependencies]` table, and becomes an edge when that
@@ -226,16 +227,15 @@ impl Reach {
 /// standing outside a dependency table — a library target's, say — declares no
 /// edge, because it is not a dependency.
 ///
-/// A manifest that cannot be read yields no edges and no complaint here: the
-/// owner discovery already reported it, and reporting it twice would give one
-/// defect two entries.
+/// Use the same parsed manifests as package discovery so that a second
+/// read cannot silently change the edges. Discovery reports any failures.
 #[must_use]
-pub fn derive_reach(root: &Path, packages: &[Package], adoption: &Adoption) -> Reach {
+pub fn derive_reach(workspace: &WorkspacePlan, adoption: &Adoption) -> Reach {
     let mut directories: BTreeMap<Owner, BTreeSet<PathBuf>> = BTreeMap::new();
     let mut names: BTreeMap<Owner, BTreeSet<String>> = BTreeMap::new();
     let mut by_directory = BTreeMap::new();
 
-    for package in packages {
+    for package in workspace.packages() {
         let owner = adoption.owner_of(package.directory()).clone();
         directories
             .entry(owner.clone())
@@ -248,40 +248,39 @@ pub fn derive_reach(root: &Path, packages: &[Package], adoption: &Adoption) -> R
         by_directory.insert(package.directory().to_path_buf(), owner);
     }
 
-    let workspace_dependencies = std::fs::read_to_string(root.join("Cargo.toml"))
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
-        .and_then(|manifest| {
-            manifest
-                .get("workspace")
-                .and_then(|workspace| workspace.get("dependencies"))
-                .and_then(toml::Value::as_table)
-                .cloned()
-        })
-        .unwrap_or_default();
+    let workspace_dependencies = workspace
+        .manifest(Path::new(""))
+        .and_then(|manifest| manifest.get("workspace"))
+        .and_then(|workspace| workspace.get("dependencies"))
+        .and_then(toml::Value::as_table);
 
     let mut edges: BTreeMap<Owner, BTreeSet<Owner>> = BTreeMap::new();
 
     // Every package contributes; an owner's edge set is their union.
     for (directory, owner) in &by_directory {
-        let Ok(text) = std::fs::read_to_string(root.join(directory).join("Cargo.toml")) else {
-            continue;
-        };
-        let Ok(manifest) = toml::from_str::<toml::Table>(&text) else {
+        let Some(manifest) = workspace.manifest(directory) else {
             continue;
         };
 
         let reached = edges.entry(owner.clone()).or_default();
 
-        for table in DEPENDENCY_TABLES {
-            let Some(dependencies) = manifest.get(table).and_then(toml::Value::as_table) else {
-                continue;
-            };
-
-            for (dependency_name, dependency) in dependencies {
+        let targets = manifest
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(|table| table.values());
+        // Take the union so every host sees the same edges.
+        for group in std::iter::once(manifest).chain(targets.filter_map(toml::Value::as_table)) {
+            for (dependency_name, dependency) in DEPENDENCY_TABLES
+                .into_iter()
+                .filter_map(|name| group.get(name).and_then(toml::Value::as_table))
+                .flatten()
+            {
                 let (base, dependency) =
                     if dependency.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
-                        let Some(dependency) = workspace_dependencies.get(dependency_name) else {
+                        let Some(dependency) =
+                            workspace_dependencies.and_then(|table| table.get(dependency_name))
+                        else {
                             continue;
                         };
                         (Path::new(""), dependency)
@@ -293,7 +292,10 @@ pub fn derive_reach(root: &Path, packages: &[Package], adoption: &Adoption) -> R
                     continue;
                 };
 
-                let Some(target) = by_directory.get(&join_relative(base, Path::new(path))) else {
+                let Some(directory) = join_relative(base, Path::new(path)) else {
+                    continue;
+                };
+                let Some(target) = by_directory.get(&directory) else {
                     continue;
                 };
 
@@ -318,10 +320,9 @@ pub fn derive_reach(root: &Path, packages: &[Package], adoption: &Adoption) -> R
 /// Join a relative dependency path onto a member directory, resolving `.` and
 /// `..` textually.
 ///
-/// The paths in a manifest are relative to that manifest and never escape the
-/// workspace, so a textual resolution is exact here and avoids asking the
-/// filesystem a question it may answer differently on a symlinked checkout.
-fn join_relative(directory: &Path, path: &Path) -> PathBuf {
+/// A dependency outside the workspace cannot identify a local member.
+/// Resolving it textually avoids turning an external directory into an edge.
+pub fn join_relative(directory: &Path, path: &Path) -> Option<PathBuf> {
     let mut resolved: Vec<std::ffi::OsString> = directory
         .components()
         .filter_map(|component| match component {
@@ -334,13 +335,14 @@ fn join_relative(directory: &Path, path: &Path) -> PathBuf {
         match component {
             Component::Normal(part) => resolved.push(part.to_os_string()),
             Component::ParentDir => {
-                resolved.pop();
+                resolved.pop()?;
             }
-            _ => {}
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir => return None,
         }
     }
 
-    resolved.iter().collect()
+    Some(resolved.iter().collect())
 }
 
 /// What the layer pass found, in the figures a check report carries.
@@ -371,13 +373,12 @@ pub struct LayerAnalysis {
 /// whole. What is new here is the reach derivation and the two verdicts.
 #[must_use]
 pub fn verify_layers(
-    root: &Path,
-    packages: &[Package],
+    workspace: &WorkspacePlan,
     adoption: &Adoption,
     analysis: &Analysis,
     declared: &[ReachRow],
 ) -> (LayerAnalysis, Vec<Finding>) {
-    let reach = derive_reach(root, packages, adoption);
+    let reach = derive_reach(workspace, adoption);
     let mut findings = if declared.is_empty() {
         Vec::new()
     } else {
@@ -525,6 +526,37 @@ fn absent_edge(reach: &Reach, adoption: &Adoption, import: &ImportSite, cited: &
     )
 }
 
+/// The reason a citation cannot be made into an import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportObstacle {
+    /// Root prose cannot depend on member implementation details.
+    RootMember,
+    /// Repository policy cannot rely on another local owner's premise.
+    RootLocal,
+    /// The citing package has no direct path dependency.
+    Dependency,
+    /// An owner without a crate needs a declared edge.
+    Declaration,
+}
+
+impl std::fmt::Display for ImportObstacle {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::RootMember => "Root prose cannot import a member owner's private premise",
+            Self::RootLocal => "Root prose cannot cite another local owner's heads",
+            Self::Dependency | Self::Declaration => {
+                "The citing owner does not reach the minting owner"
+            }
+        })
+    }
+}
+
+impl serde::Serialize for ImportObstacle {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// The same reach and root-prose restrictions used to judge an imported citation.
 pub fn import_obstacle(
     reach: &Reach,
@@ -533,19 +565,25 @@ pub fn import_obstacle(
     citing: &Owner,
     cited: &Owner,
     syntax: Syntax,
-) -> Option<&'static str> {
+) -> Option<ImportObstacle> {
     if citing == reach.root() && syntax == Syntax::Prose && !adoption.imported().contains_key(cited)
     {
         return Some(if reach.is_crate_bearing(cited) {
-            "root prose cannot import a member owner's private premise"
+            ImportObstacle::RootMember
         } else {
-            "root prose cannot cite another local owner's heads"
+            ImportObstacle::RootLocal
         });
     }
     if !reach.reaches(citing, cited)
         && !declared_crateless_edge(reach, adoption, rows, citing, cited)
     {
-        return Some("the citing owner does not reach the minting owner");
+        return Some(
+            if reach.is_crate_bearing(citing) && reach.is_crate_bearing(cited) {
+                ImportObstacle::Dependency
+            } else {
+                ImportObstacle::Declaration
+            },
+        );
     }
     None
 }
@@ -766,7 +804,12 @@ mod tests {
         let (sources, _carrier_findings) = index_carrier(root, &corpus(root)).read();
         let analysis = analyze(&adoption, &sources, &CodeSurface::default());
         let engine_codes = analysis.findings().iter().map(Finding::code).collect();
-        let (_counts, findings) = verify_layers(root, &packages, &adoption, &analysis, rows);
+        let (_counts, findings) = verify_layers(
+            &crate::plan::WorkspacePlan::compile(root),
+            &adoption,
+            &analysis,
+            rows,
+        );
 
         (findings, engine_codes)
     }
@@ -808,7 +851,7 @@ mod tests {
         ]);
         let (sources, _) = index_carrier(root.path(), &corpus(root.path())).read();
         let analysis = analyze(&adoption, &sources, &CodeSurface::default());
-        let reach = derive_reach(root.path(), &packages, &adoption);
+        let reach = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
         assert_eq!(
             import_obstacle(
                 &reach,
@@ -818,11 +861,10 @@ mod tests {
                 &Owner::new("CONCEPT"),
                 Syntax::Prose
             ),
-            Some("root prose cannot cite another local owner's heads")
+            Some(super::ImportObstacle::RootLocal)
         );
         let (_, missing) = verify_layers(
-            root.path(),
-            &packages,
+            &crate::plan::WorkspacePlan::compile(root.path()),
             &adoption,
             &analysis,
             &declared_rows(&[]),
@@ -832,7 +874,12 @@ mod tests {
             [Finding::UnreachedImport { .. }]
         ));
         let rows = declared_rows(&[("GUIDE", "CONCEPT")]);
-        let (_, findings) = verify_layers(root.path(), &packages, &adoption, &analysis, &rows);
+        let (_, findings) = verify_layers(
+            &crate::plan::WorkspacePlan::compile(root.path()),
+            &adoption,
+            &analysis,
+            &rows,
+        );
         assert!(
             analysis.findings().is_empty(),
             "citation resolves: {:?}",
@@ -912,7 +959,12 @@ mod tests {
         .with_path_owners([(Path::new("docs/root.md").to_path_buf(), Owner::new("ROOT"))]);
         let (sources, _) = index_carrier(root.path(), &corpus(root.path())).read();
         let analysis = analyze(&adoption, &sources, &CodeSurface::default());
-        let (_, missing) = verify_layers(root.path(), &packages, &adoption, &analysis, &[]);
+        let (_, missing) = verify_layers(
+            &crate::plan::WorkspacePlan::compile(root.path()),
+            &adoption,
+            &analysis,
+            &[],
+        );
         assert!(matches!(
             missing.as_slice(),
             [Finding::UnreachedImport { .. }]
@@ -926,7 +978,12 @@ mod tests {
             owner: "ALPHA".into(),
             target: "ROOT".into(),
         }];
-        let (_, admitted) = verify_layers(root.path(), &packages, &adoption, &analysis, &rows);
+        let (_, admitted) = verify_layers(
+            &crate::plan::WorkspacePlan::compile(root.path()),
+            &adoption,
+            &analysis,
+            &rows,
+        );
         assert!(admitted.is_empty(), "declared root edge: {admitted:?}");
     }
 
@@ -940,7 +997,12 @@ mod tests {
             "index",
         );
         let analysis = analyze(&adoption, &[], &CodeSurface::default());
-        let (_counts, findings) = verify_layers(root, &packages, &adoption, &analysis, rows);
+        let (_counts, findings) = verify_layers(
+            &crate::plan::WorkspacePlan::compile(root),
+            &adoption,
+            &analysis,
+            rows,
+        );
 
         findings
     }
@@ -1078,11 +1140,11 @@ mod tests {
             ),
             (
                 "c",
-                "[package]\nname = \"third\"\n[dependencies]\na = { path = \"../a\" }\n",
+                "[package]\nname = \"third\"\n[target.'cfg(windows)'.dev-dependencies]\na = { path = \"../a\" }\n",
             ),
             (
                 "d",
-                "[package]\nname = \"fourth\"\n[dependencies]\nb = { path = \"../b\" }\n",
+                "[package]\nname = \"fourth\"\n[target.'cfg(unix)'.build-dependencies]\nb = { path = \"../b\" }\n",
             ),
         ] {
             write(root.path(), &format!("{directory}/Cargo.toml"), manifest);
@@ -1111,7 +1173,7 @@ mod tests {
         let vendor = Owner::new("VENDOR");
         let third = Owner::new("THIRD");
         let fourth = Owner::new("FOURTH");
-        let reach = derive_reach(root.path(), &packages, &adoption);
+        let reach = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
         assert_eq!(reach.declared(&vendor), BTreeSet::from([&third, &fourth]));
         assert!(reach.reaches(&third, &vendor));
         assert!(reach.reaches(&fourth, &vendor));
@@ -1134,7 +1196,7 @@ mod tests {
         let findings = super::reconcile_declaration(&reach, &adoption, &rows);
         assert!(findings.is_empty(), "the union reconciles: {findings:?}");
         packages.reverse();
-        let reversed = derive_reach(root.path(), &packages, &adoption);
+        let reversed = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
         assert_eq!(reach.edges, reversed.edges);
         assert_eq!(reach.directories, reversed.directories);
         assert_eq!(reach.names, reversed.names);
@@ -1147,7 +1209,8 @@ mod tests {
                 &format!("{directory}/Cargo.toml"),
                 &format!("[package]\nname = \"{name}\"\n"),
             );
-            let reduced = derive_reach(root.path(), &packages, &adoption);
+            let reduced =
+                derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
             assert!(!reduced.reaches(&vendor, target));
             assert!(super::reconcile_declaration(&reduced, &adoption, &rows).iter().any(|finding|
                 matches!(finding, Finding::ReachDeclarationDivergence { corpus, .. } if corpus == "VENDOR")));
@@ -1205,7 +1268,7 @@ mod tests {
         .with_declared_owners(&["POLICY".to_owned()], None);
         let (sources, _carrier_findings) = index_carrier(root.path(), &corpus(root.path())).read();
         let analysis = analyze(&adoption, &sources, &CodeSurface::default());
-        let reach = derive_reach(root.path(), &packages, &adoption);
+        let reach = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
         assert_eq!(analysis.imports().len(), 1);
         let import = &analysis.imports()[0];
 

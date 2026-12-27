@@ -170,8 +170,7 @@ pub fn touch_stamp(path: &std::path::Path) -> io::Result<()> {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
-                        "stamp {} holds {length} byte(s); a stamp is empty by contract, \
-                         refusing to re-date foreign bytes",
+                        "{}: stamp holds {length} bytes. Choose a new empty stamp file and leave these bytes intact.",
                         path.display(),
                     ),
                 ));
@@ -224,18 +223,24 @@ pub enum CheckResultError {
 
     /// Exactly one of `--write-report`/`--write-stamp` was supplied. `clap` normally
     /// prevents this; the variant keeps the finalizer total.
-    #[error("invalid checker output mode: --write-report and --write-stamp are all-or-nothing")]
+    #[error(
+        "Incomplete checker output pair. Supply both --write-report and --write-stamp or omit both."
+    )]
     InvalidMode,
 
     /// The report could not be published or the stamp could not be
     /// touched.
-    #[error("failed to publish the check result")]
+    #[error(
+        "failed to publish the check result. Check directory access and inspect any files already written before retrying."
+    )]
     Io(#[from] io::Error),
 
     /// Build mode named one destination for both the report and the
     /// stamp; a stamp holding JSON bytes would contradict its
     /// empty-stamp role.
-    #[error("aliased checker outputs: {0}")]
+    #[error(
+        "aliased checker outputs: {0}. Choose distinct files for the report and the empty stamp."
+    )]
     AliasedOutputs(#[from] publication::AliasedOutputs),
 }
 

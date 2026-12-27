@@ -103,7 +103,10 @@ impl Eq for DocumentAst {}
 
 impl DocumentAst {
     fn read(path: &Path) -> Self {
-        let bytes = match std::fs::read(path) {
+        let directory = path.parent().and_then(Path::parent).unwrap_or(path);
+        let bytes = match crate::observation::destination::read_path(directory, path)
+            .and_then(std::fs::read)
+        {
             Ok(bytes) => bytes,
             Err(error) => {
                 return Self::Unreadable {
@@ -239,7 +242,7 @@ pub enum ListIssue {
     RetiredAllowances(Vec<usize>),
 }
 
-pub const RETIRED_ALLOWANCES_REPAIR: &str = "fingerprint allowance rows are retired; delete all listed rows, then run superloop-lint burn --append and review the diff";
+pub const RETIRED_ALLOWANCES_REPAIR: &str = "fingerprint allowance rows are retired; remove the listed rows, then run superloop-lint burn --audit for the named owner and policy and repair the reported findings";
 
 impl ListDocument {
     /// Decode independent list tables and return every shape defect.

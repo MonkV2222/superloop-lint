@@ -494,6 +494,16 @@ pub enum Refusal {
         /// Defects reported by the child.
         refusals: Vec<Self>,
     },
+    /// The caller's selected root does not exist.
+    MissingRoot {
+        /// The root as supplied.
+        root: PathBuf,
+    },
+    /// The selected directory has no declaration directory.
+    MissingDirectory {
+        /// The requested directory, without canonicalization.
+        root: PathBuf,
+    },
     /// One required declaration file does not stand.
     MissingFile {
         /// The file that is not there.
@@ -568,6 +578,11 @@ pub enum Refusal {
     MalformedOwner {
         /// The identifier as it stood.
         owner: String,
+    },
+    /// The local registry cannot publish this prefix.
+    MalformedExportPrefix {
+        /// The prefix from the owner declaration.
+        prefix: String,
     },
     /// An imported owner also claims a partition of this tree.
     ImportedPartition {
@@ -807,37 +822,65 @@ pub enum Refusal {
     },
 }
 
+const PREFIX_HELP: &str = "Use LIB2-DOCS as a model. Start each hyphen-separated segment with an uppercase ASCII letter, then use uppercase ASCII letters or digits.";
+
 impl Refusal {
     /// Each reported defect with the root containing it.
     #[must_use]
     pub fn leaves(&self) -> Vec<(String, &Self)> {
-        fn collect<'a>(refusal: &'a Refusal, root: &str, leaves: &mut Vec<(String, &'a Refusal)>) {
-            match refusal {
-                Refusal::Nested {
-                    root: child,
-                    refusals,
-                    ..
-                } => {
-                    let next = if root.is_empty() {
-                        child.clone()
-                    } else {
-                        format!("{root}/{child}")
-                    };
-                    for refusal in refusals {
-                        collect(refusal, &next, leaves);
-                    }
+        self.map_leaves(|root, _, refusal| (root.to_owned(), refusal))
+    }
+
+    /// The file and message of each defect, with its declaring corpus.
+    #[must_use]
+    pub fn diagnostics(&self) -> Vec<(Option<String>, String, crate::Repair)> {
+        self.map_leaves(|root, parent, refusal| {
+            let repair = refusal.repair_under(root, parent);
+            (
+                refusal.address(root),
+                repair.render(refusal.diagnosis_under(root)),
+                repair,
+            )
+        })
+    }
+
+    fn map_leaves<'a, T>(&'a self, map: impl Fn(&str, &str, &'a Self) -> T) -> Vec<T> {
+        fn collect<'a, T>(
+            refusal: &'a Refusal,
+            root: &str,
+            parent: &str,
+            map: &impl Fn(&str, &str, &'a Refusal) -> T,
+            leaves: &mut Vec<T>,
+        ) {
+            if let Refusal::Nested {
+                root: child,
+                refusals,
+                ..
+            } = refusal
+            {
+                let next = if root.is_empty() {
+                    child.clone()
+                } else {
+                    format!("{root}/{child}")
+                };
+                for refusal in refusals {
+                    collect(refusal, &next, root, map, leaves);
                 }
-                _ => leaves.push((root.to_owned(), refusal)),
+            } else {
+                leaves.push(map(root, parent, refusal));
             }
         }
         let mut leaves = Vec::new();
-        collect(self, "", &mut leaves);
+        collect(self, "", "", &map, &mut leaves);
         leaves
     }
 
     /// The full address of this defect under the selected root.
     #[must_use]
     pub fn address(&self, root: &str) -> Option<String> {
+        if !root.is_empty() && matches!(self, Self::MissingRoot { .. }) {
+            return Some(root.to_owned());
+        }
         self.file().map(|file| {
             if root.is_empty() {
                 file
@@ -850,6 +893,173 @@ impl Refusal {
     /// Render this defect at its nested root.
     #[must_use]
     pub fn render_at(&self, root: &str) -> String {
+        if root.is_empty() {
+            self.render_under(root, "")
+        } else {
+            self.local_repair().render(self.diagnosis_under(root))
+        }
+    }
+
+    fn render_under(&self, root: &str, parent: &str) -> String {
+        self.repair_under(root, parent)
+            .render(self.diagnosis_under(root))
+    }
+
+    /// The edit available for this configuration defect at the selected root.
+    #[must_use]
+    pub fn repair(&self) -> crate::Repair {
+        self.repair_under("", "")
+    }
+
+    fn repair_under(&self, root: &str, parent: &str) -> crate::Repair {
+        if !root.is_empty()
+            && matches!(
+                self,
+                Self::MissingRoot { .. } | Self::MissingDirectory { .. }
+            )
+        {
+            let owners = Path::new(parent).join(DIRECTORY).join(OWNERS_FILE);
+            return crate::Repair::edit(format!(
+                "Restore .linter from Git, or remove the nested row from {}.",
+                owners.display()
+            ));
+        }
+        self.local_repair()
+    }
+
+    fn missing_list_repair(pair: &Pair) -> crate::Repair {
+        catalogued(&pair.policy).map_or_else(
+            || crate::Repair::edit("Add the missing list in .linter/lists.toml."),
+            |policy| {
+                crate::Repair::edit(format!(
+                    "In .linter/lists.toml add [{}.{:?}{}] followed on the next line by {} = [].",
+                    pair.owner,
+                    pair.policy,
+                    pair.family
+                        .as_ref()
+                        .map_or_else(String::new, |family| format!(".{family:?}")),
+                    policy.codec.field()
+                ))
+            },
+        )
+    }
+
+    fn local_repair(&self) -> crate::Repair {
+        match self {
+            Self::Retired { .. }
+            | Self::Unpaired { .. }
+            | Self::BurnInputInsideTree { .. }
+            | Self::NonPositiveMaximum { .. } => crate::Repair::embedded(),
+            Self::MissingRoot { .. } => {
+                crate::Repair::edit("Pass --root with an existing repository directory.")
+            }
+            Self::MissingDirectory { .. } => crate::Repair::edit(
+                "Run where .linter stands, or name that directory with --root. For a new project, see superloop-lint check --help.",
+            ),
+            Self::MissingFile { .. } => crate::Repair::edit("Create or restore this file."),
+            Self::UnknownMember { .. } => crate::Repair::edit(
+                "Rename it if it is a misspelt declaration. Otherwise move it out of .linter.",
+            ),
+            Self::Unreadable { file, .. }
+                if Path::new(file)
+                    .extension()
+                    .is_some_and(|suffix| suffix.eq_ignore_ascii_case("toml")) =>
+            {
+                crate::Repair::edit(
+                    "This must be readable UTF-8 text. Fix the reported cause and retry.",
+                )
+            }
+            Self::Unreadable { .. }
+            | Self::Nested { .. }
+            | Self::Register { .. }
+            | Self::Malformed { .. }
+            | Self::Envelope { .. }
+            | Self::ImportedPackage { .. }
+            | Self::ImportedRegistry { .. }
+            | Self::ImportedKind { .. }
+            | Self::MalformedText { .. }
+            | Self::MalformedBurnDocument { .. }
+            | Self::MalformedPattern { .. }
+            | Self::Declaration { .. }
+            | Self::MalformedPath { .. }
+            | Self::DuplicateRow { .. } => crate::Repair::None,
+            Self::UnknownOwner { .. } => {
+                crate::Repair::edit("Use an owner registered in .linter/owners.toml.")
+            }
+            Self::MalformedOwner { .. } | Self::MalformedExportPrefix { .. } => {
+                crate::Repair::edit(PREFIX_HELP)
+            }
+            Self::ImportedPartition { .. } => {
+                crate::Repair::edit("Assign local files to a local owner.")
+            }
+            Self::SelfReach { .. } => crate::Repair::edit("Remove this self-edge."),
+            Self::StructuralRootReach { .. } => {
+                crate::Repair::edit("Remove this redundant root edge.")
+            }
+            Self::NamelessRow { .. } => crate::Repair::edit("Set name on this row."),
+            Self::MalformedRowName { .. } => {
+                crate::Repair::edit("Use a valid row name such as main.")
+            }
+            Self::MissingBurnDocument { .. } => {
+                crate::Repair::edit("Restore the declared input file.")
+            }
+            Self::UnreadableBurnDocument { .. } => {
+                crate::Repair::edit("Fix the reported cause and retry.")
+            }
+            Self::EmptyBurnDocument { .. } => crate::Repair::edit("Supply at least one entry."),
+            Self::UnknownPolicy { policy, .. } => {
+                if policy
+                    .split_ascii_whitespace()
+                    .any(|word| word.starts_with("assembly."))
+                {
+                    crate::Repair::embedded()
+                } else {
+                    crate::Repair::edit("See the policy table in the package README.")
+                }
+            }
+            Self::MissingPolicyDependency { required, .. } => {
+                crate::Repair::edit(format!("Activate {required} and supply its list."))
+            }
+            Self::MalformedPolicy { .. } => {
+                crate::Repair::edit("See the policy table in the package README.")
+            }
+            Self::DuplicateNamespace { namespace, .. } => crate::Repair::edit(format!(
+                "Merge the declarations for {namespace} into one file."
+            )),
+            Self::MalformedSelection { .. } => {
+                crate::Repair::edit("Replace the singular reference with named rows.")
+            }
+            Self::MalformedEnvironment { .. } => {
+                crate::Repair::edit("Correct this name in .linter/environments.toml.")
+            }
+            Self::MalformedKind { .. } => crate::Repair::edit(
+                "Correct this name in .linter/environments.toml. Use a lowercase token such as rule.",
+            ),
+            Self::UnpairedPolicy { pair } => Self::missing_list_repair(pair),
+            Self::OrphanList { .. } => crate::Repair::edit(
+                "Activate this pair in .linter/policies.toml. If you retired it on purpose, remove the table.",
+            ),
+            Self::WrongCodec { .. } => crate::Repair::edit("Use the selected codec in this table."),
+            Self::OwnerPathMismatch { .. } => {
+                crate::Repair::edit("Move this entry to the owning pair.")
+            }
+        }
+    }
+
+    fn diagnosis_under(&self, root: &str) -> String {
+        if let Self::MissingRoot { root: requested } | Self::MissingDirectory { root: requested } =
+            self
+        {
+            if root.is_empty() {
+                return format!("{}: {}", requested.display(), RefusalBody(self));
+            }
+            let diagnosis = if matches!(self, Self::MissingRoot { .. }) {
+                "root does not exist"
+            } else {
+                "no .linter directory"
+            };
+            return format!("{root}: {diagnosis}");
+        }
         self.address(root).map_or_else(
             || {
                 let corpus = if root.is_empty() { "CORPUS" } else { root };
@@ -866,7 +1076,10 @@ impl Refusal {
     #[must_use]
     pub fn file(&self) -> Option<String> {
         let member = match self {
+            Self::MissingRoot { root } => return Some(root.display().to_string()),
+            Self::MissingDirectory { .. } => return Some(DIRECTORY.to_owned()),
             Self::Nested { .. }
+            | Self::MalformedExportPrefix { .. }
             | Self::MalformedOwner { .. }
             | Self::ImportedPartition { .. }
             | Self::ImportedPackage { .. }
@@ -928,6 +1141,8 @@ impl Refusal {
                 formatter,
                 "nested row {row} (owner {owner}, root {root}) contains refused declarations"
             ),
+            Self::MissingRoot { .. } => formatter.write_str("root does not exist"),
+            Self::MissingDirectory { .. } => formatter.write_str("no .linter directory"),
             Self::MissingFile { .. } => write!(formatter, "the snapshot requires this file"),
             Self::UnknownMember { .. } => {
                 write!(
@@ -976,7 +1191,10 @@ impl Refusal {
                 write!(formatter, "{owner}: no such registered owner")
             }
             Self::MalformedOwner { owner } => {
-                write!(formatter, "{owner}: not a well-formed owner prefix")
+                write!(formatter, "Invalid owner prefix {owner}")
+            }
+            Self::MalformedExportPrefix { prefix } => {
+                write!(formatter, "Invalid export prefix {prefix}")
             }
             Self::ImportedPartition { owner } => {
                 if owner.contains(", ") {
@@ -1081,7 +1299,7 @@ impl Refusal {
             Self::BurnInputInsideTree { path } => {
                 write!(
                     formatter,
-                    "public-pack --burn-input {path:?} must resolve outside the repository tree"
+                    "public-pack --burn-input {path:?} is in the repository tree. Move the input outside the checkout and pass its new path"
                 )
             }
             Self::DuplicateNamespace {
@@ -1140,7 +1358,7 @@ impl Refusal {
                 write!(formatter, "{kind}: not a well-formed kind token")
             }
             Self::NonPositiveMaximum { row } => {
-                write!(formatter, "{row}: a ceiling is a positive integer")
+                write!(formatter, "{row}: set the ceiling to a positive integer")
             }
             Self::DuplicateRow { row, .. } => {
                 write!(formatter, "{row}: the row stands twice")
@@ -1326,6 +1544,10 @@ impl Snapshot {
     #[must_use]
     pub const fn public_pack(&self) -> bool {
         self.mode.is_public_pack()
+    }
+
+    pub(crate) fn burn_input(&self) -> Option<&Path> {
+        self.mode.burn_input()
     }
 
     /// The resolved external-value family, where its policy is activated.
@@ -1858,15 +2080,26 @@ pub fn configuration_with_mode(root: &Path, mode: SnapshotMode) -> Configuration
 fn configuration_with_mode_unobserved(root: &Path, mode: SnapshotMode) -> Configuration {
     let directory = root.join(DIRECTORY);
 
-    let entries = match std::fs::read_dir(&directory) {
+    let entries = match crate::observation::destination::read_path(root, &directory)
+        .and_then(std::fs::read_dir)
+    {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Configuration::Refused(
-                FILES
-                    .into_iter()
-                    .map(|file| Refusal::MissingFile { file })
-                    .collect(),
-            );
+            let refusal = match std::fs::metadata(root) {
+                Ok(metadata) if metadata.is_dir() => Refusal::MissingDirectory {
+                    root: root.to_owned(),
+                },
+                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
+                    Refusal::MissingRoot {
+                        root: root.to_owned(),
+                    }
+                }
+                result => Refusal::Unreadable {
+                    file: DIRECTORY.to_owned(),
+                    error: result.err().unwrap_or(error).to_string(),
+                },
+            };
+            return Configuration::Refused(vec![refusal]);
         }
         Err(error) => {
             return Configuration::Refused(vec![Refusal::Unreadable {
@@ -2044,7 +2277,7 @@ fn declared_partition<'a>(raw: &'a RawOwners, refusals: &mut Vec<Refusal>) -> &'
             pair: None,
             rows: Vec::new(),
             key: "inclusions",
-            replacement: "the relation divides the universe among owners exactly once, and partitions is the word for it".to_owned(),
+            replacement: "the relation divides the universe among owners exactly once, and partitions is the word for it. Rename inclusions to partitions in .linter/owners.toml".to_owned(),
         }),
         (Some(rows), None) => return rows,
         (None, None) => refusals.push(Refusal::Malformed {
@@ -2345,9 +2578,8 @@ fn load(
         if crate::label::Prefix::parse(prefix).is_some() {
             true
         } else {
-            refusals.push(Refusal::Malformed {
-                file: OWNERS_FILE,
-                message: format!("invalid export prefix: {prefix}"),
+            refusals.push(Refusal::MalformedExportPrefix {
+                prefix: prefix.clone(),
             });
             false
         }
@@ -3479,7 +3711,7 @@ fn effective_burn_values(
 
     let repository_path = root.join(declared_path);
 
-    match std::fs::read_to_string(&repository_path) {
+    match crate::observation::destination::read_text(root, &repository_path) {
         Ok(source) => decode_burn_values(
             &source,
             declared_path.to_owned(),
@@ -3884,16 +4116,8 @@ fn imported_rows(
             continue;
         }
         let loaded = (|| {
-            let root = root
-                .canonicalize()
-                .map_err(|error| format!("unreadable root: {error}"))?;
-            let path = root
-                .join(path)
-                .canonicalize()
+            let path = crate::observation::destination::read_path(root, &root.join(path))
                 .map_err(|error| format!("unreadable registry: {error}"))?;
-            if !path.starts_with(&root) {
-                return Err("registry path leaves the repository root".to_owned());
-            }
             let text = std::fs::read_to_string(path)
                 .map_err(|error| format!("unreadable registry: {error}"))?;
             let document = crate::export::VersionedRegistryDocument::parse(&text)?;
@@ -3948,7 +4172,7 @@ fn imported_rows(
                         owner: String::new(),
                         registry: row.registry.clone(),
                         problem: format!(
-                            "invalid import prefix: {}",
+                            "invalid import prefix {}. {PREFIX_HELP}",
                             row.prefix.as_deref().unwrap_or_default()
                         ),
                     });
@@ -3963,7 +4187,7 @@ fn imported_rows(
                         owner: effective.clone(),
                         registry: row.registry.clone(),
                         problem: format!(
-                            "source owner {source_owner}, effective owner {effective}: invalid effective owner"
+                            "source owner {source_owner}, effective owner {effective}: invalid alias prefix {effective}. {PREFIX_HELP}"
                         ),
                     });
                     continue;
@@ -4001,7 +4225,9 @@ fn imported_rows(
                         continue;
                     }
                     let problem = if crate::label::Prefix::parse(&effective).is_none() {
-                        Some("invalid effective owner".to_owned())
+                        Some(format!(
+                            "invalid effective owner prefix {effective}. {PREFIX_HELP}"
+                        ))
                     } else if !registered.contains(&effective) {
                         Some("effective owner is not registered in owners".to_owned())
                     } else if !row_names.insert(effective.clone()) {
@@ -5003,7 +5229,19 @@ fn nested_corpora(
                 ),
             });
         } else {
-            match configuration(&root.join(&row.root)) {
+            let nested_root = root.join(&row.root);
+            // The nested loader distinguishes an absent checkout from a
+            // checkout whose declaration directory is missing.
+            if let Err(error) = crate::observation::destination::read_path(root, &nested_root)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                refusals.push(Refusal::Malformed {
+                    file: OWNERS_FILE,
+                    message: error.to_string(),
+                });
+                continue;
+            }
+            match configuration(&nested_root) {
                 Configuration::Present(_) => {
                     nested.push(row.clone());
                 }
@@ -5036,13 +5274,19 @@ fn nested_directory(
         return Err(DIRECTORY);
     }
     let Ok(base) = root.canonicalize() else {
-        return Err(DIRECTORY);
+        return Err("cannot resolve the repository directory");
     };
-    let directory = base.join(&row.root);
-    // Reject aliases to ancestors as well as escapes: recursive snapshot loading
-    // must descend into a physical child, never return to an enclosing corpus.
-    if !directory.is_dir() || directory.canonicalize().ok().as_ref() != Some(&directory) {
-        return Err(DIRECTORY);
+    // Check every existing component. A tracked but absent checkout must
+    // receive a restoration diagnostic without following any alias outside.
+    let mut directory = base.clone();
+    for component in row.root.split('/') {
+        directory.push(component);
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return Err("cannot inspect a directory in the nested root"),
+            Ok(_) => return Err(DIRECTORY),
+        }
     }
     let (tracked, findings) = crate::plan::git_tracked(&base);
     let prefix = format!("{}/", row.root);
@@ -5107,18 +5351,8 @@ fn unpublished_rows(
             "path must stay under the repository root".to_owned(),
         ));
     }
-    let root = root
-        .canonicalize()
+    let resolved = crate::observation::destination::read_path(root, &root.join(path))
         .map_err(|error| RegisterDefect::Path(error.to_string()))?;
-    let resolved = root
-        .join(path)
-        .canonicalize()
-        .map_err(|error| RegisterDefect::Path(error.to_string()))?;
-    if !resolved.starts_with(&root) {
-        return Err(RegisterDefect::Path(
-            "leaves the repository root".to_owned(),
-        ));
-    }
     let text = std::fs::read_to_string(resolved)
         .map_err(|error| RegisterDefect::Content(error.to_string()))?;
     let document =

@@ -218,7 +218,7 @@ enum Command {
     },
     /// Check every carrier source and report every finding.
     #[command(
-        long_about = "Check every carrier source and report every finding. Selected Python test docstrings are read with python3 on PATH. The reader needs isolated mode and its AST protocol; see sec:indexlinter:python-test-reading in packages/superloop-lint/README.md."
+        long_about = "Run in the directory containing .linter or pass --root DIR. Redirect JSON stdout to a file outside the checkout. Setup requires owners.toml, environments.toml, policies.toml, lists.toml and shape.toml in .linter plus active policy documents. Selected Python tests require python3 on PATH with isolated mode, string AST constants, source end positions and compatible syntax. See First check in the package README."
     )]
     Check {
         /// Repository root whose carrier is checked.
@@ -300,7 +300,7 @@ enum Command {
     /// `burn --audit --owner PROJECTA --policy labels.citations-local-resolve`
     /// to preview, then `burn --append` to add current debt and `burn --write`
     /// after repair to remove unused capacity. Fingerprint allowance rows
-    /// refuse: delete them, then run `burn --append` and review the diff.
+    /// refuse: remove the rows, then run `burn --audit` for the pair.
     /// No mode reads stdin.
     Burn {
         /// Repository root whose burn lists are censused.
@@ -342,7 +342,7 @@ enum Command {
     },
     /// Sweep an inventory profile's labels at every standard place.
     #[command(
-        long_about = "Sweep an inventory profile's labels at every standard place. The Python test sweep requires python3 on PATH and repairs only safe Python docstring shapes. Preview by default; --write still guards a dirty tree. See sec:indexlinter:python-test-reading in packages/superloop-lint/README.md."
+        long_about = "Sweep an inventory profile's labels at every standard place. The Python test sweep requires python3 on PATH and repairs only safe Python docstring shapes. Preview by default. Stage your changes before --write. See sec:indexlinter:python-test-reading in packages/superloop-lint/README.md."
     )]
     Fix {
         /// Repository root whose assets are swept.
@@ -357,7 +357,7 @@ enum Command {
         #[arg(long)]
         write: bool,
 
-        /// Sweep even though the working tree has uncommitted changes.
+        /// Sweep even when tracked changes are unstaged or a destination is untracked.
         #[arg(long)]
         allow_dirty: bool,
     },
@@ -923,13 +923,15 @@ fn read_configuration(
 
 /// Preserve the named refusal in the message readers see without field expansion.
 fn emit_configuration_refusals(refusals: &[superloop_lint::Refusal]) {
-    for (root, refusal) in refusals.iter().flat_map(superloop_lint::Refusal::leaves) {
-        let message = refusal.render_at(&root);
-        let file = refusal.address(&root);
+    for (file, message, repair) in refusals
+        .iter()
+        .flat_map(superloop_lint::Refusal::diagnostics)
+    {
         tracing::error!(
             file = file.as_deref(),
             kind = "the declared configuration is not a snapshot",
             refusal = %message,
+            repair = %serde_json::json!(repair),
             "{message}"
         );
     }
@@ -937,7 +939,8 @@ fn emit_configuration_refusals(refusals: &[superloop_lint::Refusal]) {
 
 fn refuse_write_pair() -> ExitCode {
     policy::mark_refusal(FailureClass::Usage);
-    let record = output::ControlPlaneRecord::usage_error(COMMAND, "argument_conflict");
+    let mut record = output::ControlPlaneRecord::usage_error(COMMAND, "argument_conflict");
+    record.message = "Incomplete checker output pair. Supply both --write-report and --write-stamp or omit both.".into();
     let _ignored = policy::emit_control_plane_record(&record);
     output::ExitClass::Usage.exit_code()
 }
@@ -1018,7 +1021,7 @@ fn refuse_incoherent_write(plan: WriteGuardPlan<'_>, write: bool) -> Result<(), 
     }
 
     for finding in &findings {
-        tracing::error!(finding = %finding, "the declared configuration disagrees with the tree");
+        tracing::error!(finding = %superloop_lint::ReportedFinding::from(finding.clone()).message, "the declared configuration disagrees with the tree");
     }
 
     policy::mark_refusal(FailureClass::Admission);
@@ -1056,6 +1059,25 @@ mod identity_tests {
     /// ´test:unit:terminal-help-and-version-keep-their-contracts´
     #[test]
     fn terminal_help_and_version_keep_their_contracts() {
+        let Err(help) = super::output::parse_args_from::<super::Args, _, _>([
+            "superloop-lint",
+            "check",
+            "--help",
+        ]) else {
+            panic!("help was admitted");
+        };
+        let record = serde_json::to_value(help.record)
+            .expect("help JSON")
+            .to_string();
+        for phrase in [
+            "--root DIR",
+            "outside the checkout",
+            "owners.toml",
+            "python3",
+            "First check",
+        ] {
+            assert!(record.contains(phrase), "{record}");
+        }
         for (argument, kind) in [
             ("--help", super::output::ControlPlaneRecordKind::Help),
             ("-V", super::output::ControlPlaneRecordKind::Version),

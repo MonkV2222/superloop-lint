@@ -14,7 +14,7 @@ Retain the five existing activations. The first adoption left ``profile.claims-c
 
 ## Evidence and classification
 
-The deployed 0.30.1 checked a scratch copy of commit ``5655be229b7386f0966bc41314ff902204971ace`` with the four candidate policies and empty paired allowance lists added. Check exited 3: 240 failures and 51 warnings. Counts below classify diagnostic occurrences, not distinct tests.
+Release 0.30.1 checked a scratch copy of commit ``5655be229b7386f0966bc41314ff902204971ace`` with the four candidate policies and empty paired allowance lists added. Check exited 3: 240 failures and 51 warnings. Counts below classify diagnostic occurrences, not distinct tests.
 
 |Policy|Repository debt|Policy friction|Linter defect diagnostics|
 |------|--------------:|--------------:|------------------------:|

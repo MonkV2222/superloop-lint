@@ -62,7 +62,10 @@ fn touch_stamp_refuses_a_nonempty_stamp_without_destroying_it() {
 
     let error = super::touch_stamp(&stamp).expect_err("a nonempty stamp is refused");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    assert!(error.to_string().contains("empty by contract"), "{error}");
+    assert!(
+        error.to_string().contains("Choose a new empty stamp file"),
+        "{error}"
+    );
     assert_eq!(std::fs::read(&stamp).expect("read"), b"foreign");
     assert_eq!(
         std::fs::metadata(&stamp)

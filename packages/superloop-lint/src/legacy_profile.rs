@@ -18,7 +18,6 @@
 //! | [`validates_labels_with_the_shared_marker_reader`] | legacy | The shared reader distinguishes a correctly labelled marker from a wrong one and an orphan, while leaving marker text inside a string literal outside the inventory. |
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Component, Path};
 
 use serde::Serialize;
@@ -231,7 +230,7 @@ pub fn take_planned_legacy_census(
         .filter(|source| is_production_source(source.path()))
     {
         let path = source.path();
-        let text = match fs::read_to_string(root.join(path)) {
+        let text = match crate::observation::destination::read_text(root, &root.join(path)) {
             Ok(text) => text,
             Err(error) => {
                 findings.push(Finding::TraversalFailure {

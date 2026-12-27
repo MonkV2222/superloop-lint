@@ -543,7 +543,7 @@ pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Find
     let mut findings = Vec::new();
 
     let directory = root.join(assembly.parts());
-    match fs::metadata(&directory) {
+    match crate::observation::destination::read_path(root, &directory).and_then(std::fs::metadata) {
         Ok(metadata) if metadata.is_dir() => {}
         Err(error) if crate::observation::destination::absent(&directory, &error) => {
             return (dormant(), findings);
@@ -560,29 +560,30 @@ pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Find
         }
     }
 
-    let manifest = match fs::read_to_string(root.join(assembly.manifest())) {
-        Ok(text) => text,
-        Err(error)
-            if !crate::observation::destination::absent(
-                &root.join(assembly.manifest()),
-                &error,
-            ) =>
-        {
-            findings.push(Finding::TraversalFailure {
-                path: display(assembly.manifest()),
-                message: error.to_string(),
-            });
-            return (unassembled(), findings);
-        }
-        Err(_error) => {
-            findings.push(Finding::MissingAssemblyManifest {
-                parts: display(assembly.parts()),
-                manifest: display(assembly.manifest()),
-            });
+    let manifest =
+        match crate::observation::destination::read_text(root, &root.join(assembly.manifest())) {
+            Ok(text) => text,
+            Err(error)
+                if !crate::observation::destination::absent(
+                    &root.join(assembly.manifest()),
+                    &error,
+                ) =>
+            {
+                findings.push(Finding::TraversalFailure {
+                    path: display(assembly.manifest()),
+                    message: error.to_string(),
+                });
+                return (unassembled(), findings);
+            }
+            Err(_error) => {
+                findings.push(Finding::MissingAssemblyManifest {
+                    parts: display(assembly.parts()),
+                    manifest: display(assembly.manifest()),
+                });
 
-            return (unassembled(), findings);
-        }
-    };
+                return (unassembled(), findings);
+            }
+        };
 
     let draft = is_draft(&manifest);
 
@@ -604,7 +605,10 @@ pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Find
     let mut texts = Vec::with_capacity(listed.len());
 
     for name in &listed {
-        match fs::read_to_string(root.join(assembly.parts()).join(name)) {
+        match crate::observation::destination::read_text(
+            root,
+            &root.join(assembly.parts()).join(name),
+        ) {
             Ok(text) => texts.push(text),
             Err(error) => {
                 findings.push(Finding::TraversalFailure {
@@ -657,7 +661,8 @@ pub fn part_duplicate_mints(root: &Path, assembly: &Assembly, owner: &str) -> Ve
     for name in entries {
         let relative = assembly.parts().join(&name);
 
-        let Ok(text) = fs::read_to_string(root.join(&relative)) else {
+        let Ok(text) = crate::observation::destination::read_text(root, &root.join(&relative))
+        else {
             continue;
         };
 
@@ -697,11 +702,14 @@ pub fn part_duplicate_mints(root: &Path, assembly: &Assembly, owner: &str) -> Ve
 pub fn write_assembly(root: &Path, assembly: &Assembly, text: &str) -> Result<(), String> {
     let path = root.join(assembly.target());
 
+    crate::observation::destination::project_path(root, &path)
+        .map_err(|error| error.to_string())?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
 
-    crate::observation::destination::write(path, text).map_err(|error| error.to_string())
+    crate::observation::destination::write_project(root, &path, text)
+        .map_err(|error| error.to_string())
 }
 
 /// The bytes a set of part texts assembles into.
@@ -858,26 +866,27 @@ fn check_membership(
 
 /// Compare the committed publication against the bytes the parts assemble into.
 fn freshness(root: &Path, assembly: &Assembly, text: &str) -> Vec<Finding> {
-    let stale = |reason: String| {
+    let stale = |reason: String, absent| {
         vec![Finding::StaleAssembly {
             target: display(assembly.target()),
             parts: display(assembly.parts()),
+            absent,
             reason,
         }]
     };
 
-    match fs::read_to_string(root.join(assembly.target())) {
+    match crate::observation::destination::read_text(root, &root.join(assembly.target())) {
         Err(error)
             if crate::observation::destination::absent(&root.join(assembly.target()), &error) =>
         {
-            stale("the assembled document is not there".to_owned())
+            stale("the assembled document is not there".to_owned(), true)
         }
         Err(error) => vec![Finding::TraversalFailure {
             path: display(assembly.target()),
             message: error.to_string(),
         }],
         Ok(found) if found == text => Vec::new(),
-        Ok(found) => stale(first_difference(text, &found)),
+        Ok(found) => stale(first_difference(text, &found), false),
     }
 }
 

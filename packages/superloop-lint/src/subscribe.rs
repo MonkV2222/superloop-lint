@@ -124,7 +124,8 @@ impl<'a> Subscription<'a> {
     pub fn governs(&self, path: &Path) -> bool {
         let routed = &self.routed;
 
-        let Ok(candidate) = BytePath::from_bytes(path.as_os_str().as_encoded_bytes().to_vec())
+        let Some(candidate) =
+            crate::pattern::path_bytes(path).and_then(|bytes| BytePath::from_bytes(bytes).ok())
         else {
             return false;
         };
@@ -286,7 +287,8 @@ mod tests {
         policy: &str,
         path: &Path,
     ) -> bool {
-        let Ok(candidate) = BytePath::from_bytes(path.as_os_str().as_encoded_bytes().to_vec())
+        let Some(candidate) =
+            crate::pattern::path_bytes(path).and_then(|bytes| BytePath::from_bytes(bytes).ok())
         else {
             return false;
         };

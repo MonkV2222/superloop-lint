@@ -98,6 +98,34 @@ pub const TODO_WRITE_OBSERVATION_PROFILE: crate::observation::Profile =
         stages: TODO_STAGES,
     };
 
+// A missing sibling can hide a second occurrence of a Python test name.
+// Check and fix need the same boundary, including the independent Rust sites.
+pub(super) fn blocked_python_tests(
+    sources: &[crate::plan::ProfileSource],
+    workspace: &[Finding],
+    reads: &[Finding],
+) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let unknown = workspace
+        .iter()
+        .any(|issue| issue.severity() == crate::finding::Severity::Failure);
+    let affected: std::collections::BTreeSet<_> = super::failed_sources(reads)
+        .filter_map(|path| {
+            sources
+                .iter()
+                .find(|source| crate::pattern::display_path(source.path()) == path)
+                .map(crate::plan::ProfileSource::owner)
+        })
+        .collect();
+    sources
+        .iter()
+        .filter(|source| {
+            crate::python::is_python(source.path())
+                && (unknown || affected.contains(source.owner()))
+        })
+        .map(|source| source.path().to_owned())
+        .collect()
+}
+
 pub fn fix_with_plan(plan: &ExecutionPlan, dry_run: bool) -> FixReport {
     fix_with_write_plan(plan.fix_write(), dry_run)
 }
@@ -105,7 +133,8 @@ pub fn fix_with_plan(plan: &ExecutionPlan, dry_run: bool) -> FixReport {
 pub fn fix_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixReport {
     let root = plan.root();
     let packages = plan.workspace().packages().to_vec();
-    let workspace_findings = plan.workspace().findings().to_vec();
+    let mut workspace_findings = plan.guard().topology().corpus().listing_failures();
+    workspace_findings.extend_from_slice(plan.workspace().findings());
     let adoption = plan.guard().labels().adoption();
     let sources =
         plan.profiles()
@@ -120,28 +149,10 @@ pub fn fix_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixReport {
     };
     let (outcome, mut fix_findings) = {
         let _stage = crate::observation_span!("fix.test.sweep").entered();
-        // A missing sibling can hide a second occurrence of a Python test name.
         let mut assets = assets;
         let total = assets.len();
-        if workspace_findings
-            .iter()
-            .any(|finding| finding.severity() == crate::finding::Severity::Failure)
-        {
-            assets.retain(|asset| !crate::python::is_python(asset.test().path()));
-        }
-        for finding in &census_findings {
-            if let Finding::TraversalFailure { path, .. } | Finding::SourceParseFailure { path, .. } =
-                finding
-                && let Some(source) = sources
-                    .iter()
-                    .find(|source| crate::pattern::display_path(source.path()) == *path)
-            {
-                assets.retain(|asset| {
-                    !crate::python::is_python(asset.test().path())
-                        || asset.test().owner() != source.owner()
-                });
-            }
-        }
+        let blocked = blocked_python_tests(&sources, &workspace_findings, &census_findings);
+        assets.retain(|asset| !blocked.contains(asset.test().path()));
         let (mut result, diagnostics) = fix_profile(root, &assets, dry_run);
         let skipped = total - assets.len();
         result.covered += skipped;
@@ -161,7 +172,23 @@ pub fn fix_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixReport {
     attribute_profile_owners(&mut findings, &packages, adoption);
     findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 
-    let reported: Vec<ReportedFinding> = findings.into_iter().map(ReportedFinding::from).collect();
+    let reported: Vec<ReportedFinding> = findings
+        .into_iter()
+        .map(|finding| {
+            ReportedFinding::new(
+                finding,
+                false,
+                &crate::repair::Context {
+                    invocation: Some(crate::repair::Invocation {
+                        root,
+                        snapshot: plan.guard().snapshot(),
+                    }),
+                    producer: Some("profile.tests-conform"),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
     let failures = reported
         .iter()
         .filter(|finding| finding.severity == Severity::Failure)
@@ -184,7 +211,8 @@ pub fn fix_todo_with_plan(plan: &ExecutionPlan, dry_run: bool) -> FixReport {
 pub fn fix_todo_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixReport {
     let root = plan.root();
     let packages = plan.workspace().packages().to_vec();
-    let workspace_findings = plan.workspace().findings().to_vec();
+    let mut workspace_findings = plan.guard().topology().corpus().listing_failures();
+    workspace_findings.extend_from_slice(plan.workspace().findings());
     let adoption = plan.guard().labels().adoption();
     let sources =
         plan.profiles()
@@ -214,7 +242,23 @@ pub fn fix_todo_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixRep
     attribute_profile_owners(&mut findings, &packages, adoption);
     findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 
-    let reported: Vec<ReportedFinding> = findings.into_iter().map(ReportedFinding::from).collect();
+    let reported: Vec<ReportedFinding> = findings
+        .into_iter()
+        .map(|finding| {
+            ReportedFinding::new(
+                finding,
+                false,
+                &crate::repair::Context {
+                    invocation: Some(crate::repair::Invocation {
+                        root,
+                        snapshot: plan.guard().snapshot(),
+                    }),
+                    producer: Some("profile.todos-conform"),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
     let failures = reported
         .iter()
         .filter(|finding| finding.severity == Severity::Failure)

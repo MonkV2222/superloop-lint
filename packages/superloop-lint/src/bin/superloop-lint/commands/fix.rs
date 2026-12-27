@@ -18,7 +18,16 @@ pub fn run_fix(
     if write && !allow_dirty {
         let admission = superloop_lint::observation_span!("fix.dirty-admission");
         let _stage = admission.enter();
-        match is_tree_dirty(plan.root()) {
+        match is_tree_dirty(plan.root()).and_then(|unstaged| {
+            if unstaged {
+                return Ok(true);
+            }
+            let preview = match profile {
+                Profile::Test => fix_with_write_plan(plan, true),
+                Profile::Todo => fix_todo_with_write_plan(plan, true),
+            };
+            preview.outcome.touches_untracked(plan.root())
+        }) {
             Ok(true) => {
                 superloop_lint::observation::refuse(
                     &admission,
@@ -28,7 +37,7 @@ pub fn run_fix(
                     superloop_lint::observation::FailureClass::Admission,
                 );
                 tracing::error!(target: "superloop_lint",
-                    "the working tree has uncommitted changes; pass --allow-dirty to sweep anyway"
+                    "Stage or commit your changes first, or add --allow-dirty and review the mixed diff."
                 );
                 return output::ExitClass::Failure.exit_code();
             }
@@ -64,6 +73,9 @@ pub fn run_fix(
         "label sweep complete"
     );
 
+    if !dry_run && report.outcome.refused > 0 {
+        tracing::warn!(target: "superloop_lint", "Some edits may already have been written. Review the diff before retrying.");
+    }
     if let Err(error) = policy::emit(&report) {
         superloop_lint::output_policy::mark_refusal(error.class);
         tracing::error!(target: "superloop_lint", error = %error, "failed to write JSON to stdout");

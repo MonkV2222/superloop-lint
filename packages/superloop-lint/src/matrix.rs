@@ -96,7 +96,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -656,7 +655,7 @@ fn verify_folder_rows(
 
         let readme = folder.readme();
         let path = root.join(&readme);
-        let text = match fs::read_to_string(&path) {
+        let text = match crate::observation::destination::read_text(root, &path) {
             Ok(text) => text,
             Err(error) => {
                 if crate::observation::destination::absent(&path, &error) {

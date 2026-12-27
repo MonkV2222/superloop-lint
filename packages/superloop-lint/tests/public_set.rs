@@ -183,6 +183,14 @@ fn publication_classification_is_optional_and_complete() {
     assert!(!success, "{report}");
     let text = report.to_string();
     assert!(
+        text.contains("In public-set.toml, match this file with one include or exclude row"),
+        "{text}"
+    );
+    assert!(
+        text.contains("In public-set.toml, remove the unused row"),
+        "{text}"
+    );
+    assert!(
         text.contains("unclassified tracked file: unknown.txt"),
         "{text}"
     );

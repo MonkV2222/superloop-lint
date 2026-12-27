@@ -2334,10 +2334,26 @@ fn owner_datum(
         let parts = text(relation, fields, "parts", defects);
         let target = text(relation, fields, "target", defects);
 
+        let parts = PathBuf::from(parts?);
+        let target = PathBuf::from(target?);
+        for (key, path) in [("parts", &parts), ("target", &target)] {
+            if path.as_os_str().is_empty()
+                || path.components().any(|component| {
+                    !matches!(
+                        component,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                })
+            {
+                defects.push(DeclarationDefect::MalformedValue {
+                    relation: format!("{relation}.{key} ({})", path.display()),
+                    expected: "a relative path inside the project".to_owned(),
+                });
+                return None;
+            }
+        }
         return Some(OwnerDatum::Publication(Publication::new(
-            owner,
-            PathBuf::from(parts?),
-            PathBuf::from(target?),
+            owner, parts, target,
         )));
     }
 

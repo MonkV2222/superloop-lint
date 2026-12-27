@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -19,18 +18,117 @@ use crate::{BytePath, ExecutionPlan, Finding};
 #[derive(Debug, Serialize)]
 pub struct MesonCensusRefusal {
     pub code: &'static str,
+    pub repair: crate::Repair,
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum Defect {
+    InvalidRequiredList,
+    InvalidRequiredPattern,
+    UnmatchedRequiredPattern,
+    MissingRequiredPath,
+    DuplicateDeclaredPath,
+    StaleDeclaredPath,
+    DeclaredPatternOverlap,
+    StaleExcludedPath,
+    MissingPath,
+    UntrackedPath,
+    MissingTrackedPath,
+    TraversalFailure,
+    InvalidTrackedMode,
+}
+
+impl MesonCensusRefusal {
+    fn new(defect: Defect, path: String, detail: Option<String>) -> Self {
+        Self {
+            code: match defect {
+                Defect::InvalidRequiredList => "invalid_required_list",
+                Defect::InvalidRequiredPattern => "invalid_required_pattern",
+                Defect::UnmatchedRequiredPattern => "unmatched_required_pattern",
+                Defect::MissingRequiredPath => "missing_required_path",
+                Defect::DuplicateDeclaredPath => "duplicate_declared_path",
+                Defect::StaleDeclaredPath => "stale_declared_path",
+                Defect::DeclaredPatternOverlap => "declared_pattern_overlap",
+                Defect::StaleExcludedPath => "stale_excluded_path",
+                Defect::MissingPath => "missing_path",
+                Defect::UntrackedPath => "untracked_path",
+                Defect::MissingTrackedPath => "missing_tracked_path",
+                Defect::TraversalFailure => "traversal_failure",
+                Defect::InvalidTrackedMode => "invalid_tracked_mode",
+            },
+            path,
+            detail,
+            repair: Self::repair(defect),
+        }
+    }
+
+    fn from_corpus(finding: &Finding) -> Option<Self> {
+        match finding {
+            Finding::UntrackedPath { path } => {
+                Some(Self::new(Defect::UntrackedPath, path.clone(), None))
+            }
+            Finding::MissingTrackedPath { path } => {
+                Some(Self::new(Defect::MissingTrackedPath, path.clone(), None))
+            }
+            Finding::TraversalFailure { path, message } => Some(Self::new(
+                Defect::TraversalFailure,
+                path.clone(),
+                Some(message.clone()),
+            )),
+            _ => None,
+        }
+    }
+
+    fn repair(defect: Defect) -> crate::Repair {
+        match defect {
+            Defect::InvalidRequiredList => crate::Repair::edit("Correct the required TOML list."),
+            Defect::InvalidRequiredPattern => {
+                crate::Repair::edit("Use a single * in the basename.")
+            }
+            Defect::UnmatchedRequiredPattern => crate::Repair::edit(
+                "Match at least one tracked regular file present in the checkout.",
+            ),
+            Defect::MissingRequiredPath => crate::Repair::edit(
+                "Restore the required tracked file or a tracked regular file under the required directory.",
+            ),
+            Defect::DuplicateDeclaredPath => {
+                crate::Repair::edit("Remove the duplicate declaration.")
+            }
+            Defect::StaleDeclaredPath => {
+                crate::Repair::edit("Track it with git add, or remove the declaration.")
+            }
+            Defect::DeclaredPatternOverlap => {
+                crate::Repair::edit("Remove the explicit row already covered by the pattern.")
+            }
+            Defect::StaleExcludedPath => crate::Repair::edit("Remove the stale exclusion."),
+            Defect::MissingPath => {
+                crate::Repair::edit("Add it to the declared or the excluded list.")
+            }
+            Defect::UntrackedPath => crate::Repair::edit(
+                "Track the intended input or move the stray file out of the checkout.",
+            ),
+            Defect::MissingTrackedPath => {
+                crate::Repair::edit("Restore it, or stage the deletion with git rm.")
+            }
+            Defect::TraversalFailure => crate::Repair::edit("Fix the reported cause and retry."),
+            Defect::InvalidTrackedMode => {
+                crate::Repair::edit("Use a tracked regular file with mode 100644 or 100755.")
+            }
+        }
+    }
+}
+
 impl fmt::Display for MesonCensusRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.code, self.path)?;
+        let mut diagnosis = format!("{}: {}", self.code, self.path);
         if let Some(detail) = &self.detail {
-            write!(formatter, ": {detail}")?;
+            use std::fmt::Write as _;
+            write!(diagnosis, ": {detail}")?;
         }
-        Ok(())
+        formatter.write_str(&self.repair.render(diagnosis))
     }
 }
 
@@ -46,12 +144,8 @@ pub struct MesonCensusReport {
     pub refusals: Vec<MesonCensusRefusal>,
 }
 
-fn refusal(code: &'static str, path: &BytePath, detail: Option<String>) -> MesonCensusRefusal {
-    MesonCensusRefusal {
-        code,
-        path: path.display(),
-        detail,
-    }
+fn refusal(defect: Defect, path: &BytePath, detail: Option<String>) -> MesonCensusRefusal {
+    MesonCensusRefusal::new(defect, path.display(), detail)
 }
 
 fn read_paths(file: &Path) -> Result<Vec<BytePath>, String> {
@@ -59,6 +153,7 @@ fn read_paths(file: &Path) -> Result<Vec<BytePath>, String> {
         fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
     contents
         .lines()
+        .filter(|line| !line.is_empty())
         .map(|line| {
             BytePath::from_bytes(line.as_bytes().to_vec())
                 .map_err(|error| format!("{}: {line}: {error}", file.display()))
@@ -98,11 +193,11 @@ fn required_refusals(
     let list = match read_required_list(file) {
         Ok(list) => list,
         Err(detail) => {
-            return vec![MesonCensusRefusal {
-                code: "invalid_required_list",
-                path: file.display().to_string(),
-                detail: Some(detail),
-            }];
+            return vec![MesonCensusRefusal::new(
+                Defect::InvalidRequiredList,
+                file.display().to_string(),
+                Some(detail),
+            )];
         }
     };
     let regular: BTreeSet<_> = modes
@@ -124,11 +219,11 @@ fn required_refusals(
         if path.contains('*') {
             let basename = path.rsplit('/').next().unwrap_or(&path);
             if path.matches('*').count() != 1 || !basename.contains('*') {
-                refusals.push(MesonCensusRefusal {
-                    code: "invalid_required_pattern",
+                refusals.push(MesonCensusRefusal::new(
+                    Defect::InvalidRequiredPattern,
                     path,
-                    detail: None,
-                });
+                    None,
+                ));
                 continue;
             }
             let mut parts = path.split('*');
@@ -139,26 +234,26 @@ fn required_refusals(
                     .and_then(|middle| middle.strip_suffix(suffix.as_bytes()))
                     .is_some_and(|middle| !middle.contains(&b'/'))
             }) {
-                refusals.push(MesonCensusRefusal {
-                    code: "unmatched_required_pattern",
+                refusals.push(MesonCensusRefusal::new(
+                    Defect::UnmatchedRequiredPattern,
                     path,
-                    detail: None,
-                });
+                    None,
+                ));
             }
         } else if path.ends_with('/') {
             if !regular.iter().any(|file| file.starts_with(path.as_bytes())) {
-                refusals.push(MesonCensusRefusal {
-                    code: "missing_required_path",
+                refusals.push(MesonCensusRefusal::new(
+                    Defect::MissingRequiredPath,
                     path,
-                    detail: None,
-                });
+                    None,
+                ));
             }
         } else if !regular.contains(path.as_bytes()) {
-            refusals.push(MesonCensusRefusal {
-                code: "missing_required_path",
+            refusals.push(MesonCensusRefusal::new(
+                Defect::MissingRequiredPath,
                 path,
-                detail: None,
-            });
+                None,
+            ));
         }
     }
     add(Counter::ItemsInspected, inspected);
@@ -166,9 +261,7 @@ fn required_refusals(
 }
 
 fn tracked_modes(root: &Path) -> Result<Vec<(BytePath, String)>, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = superloop_publication_profile::git(root)
         .args(["ls-files", "--stage", "-z"])
         .output()
         .map_err(|error| format!("git ls-files --stage: {error}"))?;
@@ -223,10 +316,6 @@ pub fn audit_meson_census(
 ///
 /// # Errors
 /// Returns the original census error and its classification.
-#[expect(
-    clippy::too_many_lines,
-    reason = "observation wraps the existing census flow"
-)]
 pub fn audit_meson_census_classified(
     plan: &ExecutionPlan,
     declared_file: &Path,
@@ -252,13 +341,13 @@ pub fn audit_meson_census_classified(
 
         for path in &declared {
             if !declared_set.insert(path.clone()) {
-                refusals.push(refusal("duplicate_declared_path", path, None));
+                refusals.push(refusal(Defect::DuplicateDeclaredPath, path, None));
             }
             if !tracked.contains(path) {
-                refusals.push(refusal("stale_declared_path", path, None));
+                refusals.push(refusal(Defect::StaleDeclaredPath, path, None));
             }
             if pattern.is_match(&path.display()) {
-                refusals.push(refusal("declared_pattern_overlap", path, None));
+                refusals.push(refusal(Defect::DeclaredPatternOverlap, path, None));
             }
         }
         add(
@@ -267,7 +356,7 @@ pub fn audit_meson_census_classified(
         );
         for path in &excluded_set {
             if !tracked.contains(path) {
-                refusals.push(refusal("stale_excluded_path", path, None));
+                refusals.push(refusal(Defect::StaleExcludedPath, path, None));
             }
         }
         add(
@@ -280,7 +369,7 @@ pub fn audit_meson_census_classified(
             if pattern.is_match(&path.display()) {
                 pattern_matched += 1;
             } else if !declared_set.contains(path) && !excluded_set.contains(path) {
-                refusals.push(refusal("missing_path", path, None));
+                refusals.push(refusal(Defect::MissingPath, path, None));
             }
         }
         add(
@@ -291,31 +380,18 @@ pub fn audit_meson_census_classified(
         let mut findings_inspected = 0u64;
         for finding in corpus.findings() {
             findings_inspected = findings_inspected.saturating_add(1);
-            match finding {
-                Finding::UntrackedPath { path } => refusals.push(MesonCensusRefusal {
-                    code: "untracked_path",
-                    path: path.clone(),
-                    detail: None,
-                }),
-                Finding::MissingTrackedPath { path } => refusals.push(MesonCensusRefusal {
-                    code: "missing_tracked_path",
-                    path: path.clone(),
-                    detail: None,
-                }),
-                Finding::TraversalFailure { path, message } => refusals.push(MesonCensusRefusal {
-                    code: "traversal_failure",
-                    path: path.clone(),
-                    detail: Some(message.clone()),
-                }),
-                _ => {}
-            }
+            refusals.extend(MesonCensusRefusal::from_corpus(finding));
         }
         add(Counter::ItemsInspected, findings_inspected);
 
         let modes = tracked_modes(plan.root())?;
         for (path, mode) in &modes {
             if mode.as_str() != "100644" && mode.as_str() != "100755" {
-                refusals.push(refusal("invalid_tracked_mode", path, Some(mode.clone())));
+                refusals.push(refusal(
+                    Defect::InvalidTrackedMode,
+                    path,
+                    Some(mode.clone()),
+                ));
             }
         }
         add(

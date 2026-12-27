@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Torrust project contributors
 
-use std::fmt::Write as _;
-
 use super::{
     Attribution, CheckReport, Configuration, DEFAULT_UNCITED, ExecutionPlan, Passes, Path,
-    Verdicts, analyze_claims, analyze_constants, analyze_legacy, analyze_profile, analyze_selected,
-    analyze_todos, attribute_findings, attribute_profile_owners, burn_counts, cited_edges,
-    configuration, cover_legacy, execution_plan, extend_findings, label_code_surface_prepared,
-    planned_folders, policy_attribution, selected_claim_assets, summarise_coverage,
-    take_planned_legacy_census, take_planned_todo_census, ungoverned_findings, verify_assemblies,
-    verify_indexes, verify_layers, verify_migrations, verify_planned_matrices,
+    Verdicts, analyze_claims, analyze_constants, analyze_legacy, analyze_profile, analyze_todos,
+    attribute_findings, attribute_profile_owners, burn_counts, cited_edges, configuration,
+    cover_legacy, execution_plan, extend_findings, label_code_surface_prepared, planned_folders,
+    policy_attribution, selected_claim_assets, summarise_coverage, take_planned_legacy_census,
+    take_planned_todo_census, ungoverned_findings, verify_assemblies, verify_indexes,
+    verify_layers, verify_migrations, verify_planned_matrices,
 };
 use crate::observation::{StageDescriptor as Stage, StageMode as Mode, WorkCounter as Counter};
 
@@ -184,13 +182,32 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
     };
     let (code, code_findings) = label_code_surface_prepared(plan, &mut facts);
     drop(facts);
-    let code = code.with_legacy(&legacy_sites).with_constants(&constants);
+    let mut code = code.with_legacy(&legacy_sites).with_constants(&constants);
 
     let (sources, carrier_findings) = plan.labels().read(root);
+
     let refused_findings =
         crate::refused::analyze(&sources, plan.topology().partition(), declared.refused());
-    let (analysis, data_findings) = analyze_selected(plan, &sources, &code);
+    let (data, data_findings) = crate::data_citation::collect(plan);
+    let primary_failure = plan
+        .workspace()
+        .graph_failures()
+        .iter()
+        .chain(&carrier_findings)
+        .chain(&code_findings)
+        .chain(&data_findings)
+        .find_map(super::failed_graph_input);
+    if primary_failure.is_some() {
+        code.tests.clear();
+    }
+    let analysis = super::analyze_for_plan_data(plan, &sources, &code, &data);
 
+    let graph_failure = primary_failure.or_else(|| {
+        analysis
+            .findings()
+            .iter()
+            .find_map(super::failed_graph_input)
+    });
     let coverage = {
         let observation_span = crate::observation_span!("check.coverage.evaluate");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
@@ -264,7 +281,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
         let _observation_guard = observation_span.entered();
         {
             crate::observation::add(Counter::ChecksRun, 1);
-            verify_layers(root, &packages, adoption, &analysis, declared.may_cite())
+            verify_layers(plan.workspace(), adoption, &analysis, declared.may_cite())
         }
     };
     let (mut configuration, configuration_findings) = {
@@ -278,6 +295,16 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
         )
     };
 
+    let blocked_tests =
+        super::fix::blocked_python_tests(&test_sources, &workspace_findings, &test_reads);
+    // The writer also checks citation reads when a policy depends on them.
+    let guard = plan.write_guard();
+    let configuration_blocked = if guard.dependencies().needs_citations(None) {
+        !super::verify_write_guard(guard).1.is_empty()
+    } else {
+        !configuration_findings.is_empty()
+    };
+    let edited_target = super::assemble::existing_target(&assembly_findings).map(str::to_owned);
     let (mut before, mut producers) = {
         let observation_span = crate::observation_span!("check.findings.collect");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
@@ -353,10 +380,10 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
         }
     };
     let mut independent = Vec::new();
-    for (policy, failure) in path_reads {
-        if !before.contains(&failure) {
+    for &(policy, ref failure) in &path_reads {
+        if !before.contains(failure) {
             independent.push((policy, failure.clone()));
-            before.push(failure);
+            before.push(failure.clone());
             producers.push(Some(policy));
         }
     }
@@ -407,56 +434,80 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
                 configuration,
             };
 
-            let failures: Vec<_> = before
+            let fingerprints = before
                 .iter()
                 .chain(analysis.findings())
-                .filter(|finding| {
-                    crate::control::evaluation_failure(finding)
-                        && !independent.iter().any(|(_, failure)| failure == *finding)
+                .filter(|row| {
+                    !independent.iter().any(|(_, failure)| failure == *row)
+                        && crate::control::evaluation_failure(row)
                 })
                 .cloned()
+                .collect::<Vec<_>>();
+            let review_projection = before
+                .iter()
+                .chain(analysis.findings())
+                .any(super::project::needs_review);
+            let findings = before
+                .into_iter()
+                .chain(analysis.findings().iter().cloned())
+                .enumerate()
+                .map(|(index, finding)| {
+                    let producer = producers.get(index).copied().flatten();
+                    let read_policy = independent
+                        .iter()
+                        .find(|(_, failure)| failure == &finding)
+                        .map(|(policy, _)| *policy);
+                    let context = crate::repair::Context {
+                        invocation: Some(crate::repair::Invocation {
+                            root,
+                            snapshot: declared,
+                        }),
+                        producer,
+                        adoption: Some(adoption),
+                        graph_failure: graph_failure.as_deref(),
+                        test_hint: analysis.test_hint(&finding),
+                        empty: plan.topology().corpus().participating().is_empty(),
+                        configuration_blocked,
+                        edited_target: edited_target.as_deref(),
+                        projection: crate::repair::Projection::admission(review_projection),
+                        writable: match &finding {
+                            crate::Finding::MissingInventoryLabel { location, .. }
+                            | crate::Finding::WrongInventoryLabel { location, .. } => {
+                                match producer {
+                                    Some("profile.tests-conform") => {
+                                        !blocked_tests.contains(location.path())
+                                    }
+                                    Some("profile.todos-conform") => true,
+                                    _ => false,
+                                }
+                            }
+                            _ => super::project::projection_writable(
+                                &finding,
+                                root,
+                                &indexes,
+                                &matrices,
+                                &pins,
+                                &incomplete,
+                            ),
+                        },
+                        pair: crate::control::lowering_pair(
+                            plan.control_write(),
+                            &finding,
+                            &path_reads,
+                            &fingerprints,
+                        ),
+                    };
+                    let mut reported = crate::report::ReportedFinding::new(
+                        finding,
+                        tolerated.contains(&index),
+                        &context,
+                    );
+                    reported.read_policy = read_policy;
+                    reported
+                })
                 .collect();
             let mut report =
-                CheckReport::new(root, &analysis, passes, verdicts, before, &tolerated);
-            for (reported, producer) in report.findings.iter_mut().zip(producers) {
-                reported.producer = producer;
-                reported.read_policy = independent
-                    .iter()
-                    .find(|(_, failure)| failure == &reported.finding)
-                    .map(|(policy, _)| *policy);
-            }
-            for reported in &mut report.findings {
-                if reported.tolerated || reported.finding.allowance_subject().is_none() {
-                    continue;
-                }
-                let policy = crate::application::EmittingPolicy::of_with_producer(
-                    &reported.finding,
-                    reported.producer,
-                );
-                let owner = super::governing_owner(plan.topology().partition(), &reported.finding);
-                if let Some(pair) = plan.snapshot().policies().iter().find(|pair| {
-                    pair.family.is_none()
-                        && Some(pair.policy.as_str()) == policy
-                        && Some(pair.owner.as_str()) == owner
-                        && matches!(
-                            plan.snapshot().lists().get(*pair),
-                            Some(crate::snapshot::Rows::Allowances(_))
-                        )
-                }) {
-                    if plan.control_write().observation(pair).is_none_or(|route| {
-                        !crate::control::allowance_route_complete(&route, failures.iter())
-                    }) {
-                        continue;
-                    }
-                    let _ignored = write!(
-                        reported.message,
-                        "; to retain exceptions, run superloop-lint burn --append --root {} --owner {} --policy {} and review the diff; this can add or increase allowances for other findings in the selected pair.",
-                        root.display(),
-                        pair.owner,
-                        pair.policy
-                    );
-                }
-            }
+                CheckReport::from_reported(root, &analysis, passes, verdicts, findings);
             report.public_set = public_set;
             report.with_deferred(declared.deferred_policies())
         }

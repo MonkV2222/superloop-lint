@@ -262,6 +262,7 @@ struct Observation {
     rows: BTreeMap<Identity, u64>,
     /// Human reasons that paths in the share are not governed by one half.
     explanations: Vec<String>,
+    sparse: Vec<Finding>,
     complete: bool,
     failed: bool,
 }
@@ -281,6 +282,7 @@ fn observe(
     let mut observation = Observation {
         rows: BTreeMap::new(),
         explanations: Vec::new(),
+        sparse: Vec::new(),
         complete: false,
         failed: false,
     };
@@ -610,12 +612,78 @@ const fn observes_fingerprints(observer: Observer) -> bool {
     }
 }
 
+/// Apply the same owner boundary when deciding whether to suggest a pair write.
+fn affects_burn_owner(route: &ControlObservationPlan<'_>, whole: bool, finding: &Finding) -> bool {
+    let Finding::TraversalFailure { path, .. } = finding else {
+        return true;
+    };
+    whole
+        || BytePath::decode(path)
+            .ok()
+            .and_then(|path| route.partition().owner(&path))
+            .is_none_or(|owner| owner == route.owner())
+}
+
+pub fn lowering_pair<'a>(
+    plan: ControlWritePlan<'a>,
+    finding: &Finding,
+    failures: &[(&str, Finding)],
+    fingerprints: &[Finding],
+) -> Option<&'a Pair> {
+    let snapshot = plan.snapshot();
+    let pair = crate::burn::declaring_pair(snapshot, finding)?;
+    let route = plan.observation(pair)?;
+    if snapshot
+        .lists()
+        .keys()
+        .any(|other| other != pair && other.owner == pair.owner && other.policy == pair.policy)
+    {
+        return None;
+    }
+    if snapshot
+        .deferred_policies()
+        .iter()
+        .any(|row| row.owner == pair.owner && row.policy == pair.policy)
+    {
+        return None;
+    }
+    let complete = match route.observer()? {
+        Observer::BurnFamily(family) => {
+            let list = route
+                .migrations()?
+                .runs()
+                .iter()
+                .find(|run| run.list().family() == family)?
+                .list();
+            !failures.iter().any(|(policy, failure)| {
+                *policy == "burn" && affects_burn_owner(&route, list.spans_corpus(), failure)
+            })
+        }
+        observer if observes_fingerprints(observer) => {
+            matches!(finding, Finding::UnusedAllowanceCapacity { .. })
+                && allowance_route_complete(&route, fingerprints.iter())
+        }
+        _ => false,
+    };
+    complete.then_some(pair)
+}
+
 fn observe_burn(
     root: &Path,
     route: &ControlObservationPlan<'_>,
     family: &str,
     observation: &mut Observation,
 ) {
+    let undeclared = route.migrations().map_or_else(
+        || Cow::Owned(crate::burn::undeclared_surfaces(route.snapshot())),
+        |plan| Cow::Borrowed(plan.findings()),
+    );
+    if let Some(failure) = undeclared.iter().find(|finding| {
+        matches!(finding, Finding::UndeclaredBurnSurface { family: missing, .. } if missing == family)
+    }) {
+        record_failures(observation, [failure.clone()]);
+        return;
+    }
     let planned = route
         .migrations()
         .and_then(|migrations| {
@@ -640,18 +708,9 @@ fn observe_burn(
 
     record_failures(
         observation,
-        findings.into_iter().filter(|finding| {
-            let Finding::TraversalFailure { path, .. } = finding else {
-                return true;
-            };
-            whole
-                || BytePath::decode(path).map_or(true, |path| {
-                    route
-                        .partition()
-                        .owner(&path)
-                        .is_none_or(|owner| owner == route.owner())
-                })
-        }),
+        findings
+            .into_iter()
+            .filter(|finding| affects_burn_owner(route, whole, finding)),
     );
 
     for row in censused.rows() {
@@ -675,6 +734,22 @@ fn record_failures(observation: &mut Observation, failures: impl IntoIterator<It
     for failure in failures {
         observation.failed = true;
         observation.explanations.push(failure.to_string());
+    }
+}
+
+fn record_sparse_paths<'a>(
+    route: &ControlObservationPlan<'_>,
+    observation: &mut Observation,
+    paths: impl Iterator<Item = &'a BytePath>,
+) {
+    for path in paths.filter(|path| route.corpus().skips_worktree(path)) {
+        observation.failed = true;
+        let finding = Finding::TraversalFailure {
+            path: path.display(),
+            message: "Git marks this missing input skip-worktree".into(),
+        };
+        observation.explanations.push(finding.to_string());
+        observation.sparse.push(finding);
     }
 }
 
@@ -713,6 +788,7 @@ fn observe_spdx(root: &Path, route: &ControlObservationPlan<'_>, observation: &m
             )
         })
         .collect();
+    record_sparse_paths(route, observation, governed.iter().map(|entry| &entry.path));
     record_failures(observation, errors);
 }
 
@@ -755,6 +831,7 @@ fn observe_interchange(
             )
         })
         .collect();
+    record_sparse_paths(route, observation, governed.iter().map(|entry| &entry.path));
     record_failures(observation, errors);
 }
 
@@ -812,6 +889,7 @@ fn observe_file_path_citations(
         .filter(|excluded| excluded.owner == route.owner())
         .map(|excluded| crate::reference::exclusion_line(&excluded.path, &excluded.name))
         .collect();
+    record_sparse_paths(route, observation, governed.iter().map(|entry| &entry.path));
     record_failures(observation, errors);
 }
 
@@ -1520,10 +1598,11 @@ fn lower_rows(rows: &mut Rows, observed: &BTreeMap<Identity, u64>) {
 }
 
 /// Write bytes to a path by writing beside it and renaming, so no reader sees a half file.
-fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn replace_atomically(root: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    crate::observation::destination::project_path(root, path)?;
     let staging = path.with_extension("linter-staging");
 
-    crate::observation::destination::write(&staging, bytes)?;
+    crate::observation::destination::write_project(root, &staging, bytes)?;
     std::fs::rename(&staging, path)
 }
 
@@ -1555,7 +1634,7 @@ pub fn lower_lists_with_plan(plan: ControlWritePlan<'_>) -> std::io::Result<bool
 
     let root = plan.root();
     let path = root.join(DIRECTORY).join(LISTS_FILE);
-    let held = std::fs::read_to_string(&path)?;
+    let held = crate::observation::destination::read_text(root, &path)?;
     let rendered = rewrite_lists(
         snapshot,
         held.as_bytes(),
@@ -1574,7 +1653,7 @@ pub fn lower_lists_with_plan(plan: ControlWritePlan<'_>) -> std::io::Result<bool
             format!("refusing invalid rendered lists: {error}"),
         )
     })?;
-    replace_atomically(&path, rendered.as_bytes())?;
+    replace_atomically(root, &path, rendered.as_bytes())?;
 
     Ok(true)
 }
@@ -1661,17 +1740,21 @@ pub fn maintain_generated_with_plan(
             crate::observation::FailureClass::Usage,
         );
     }
-    let walk_errors: Vec<_> = plan
-        .execution()
-        .topology()
-        .corpus()
-        .findings()
-        .iter()
-        .filter(|finding| matches!(finding, Finding::TraversalFailure { .. }))
-        .cloned()
-        .collect();
+    let walk_errors = plan.execution().topology().corpus().listing_failures();
+    if mode != MaintenanceMode::Audit && !walk_errors.is_empty() {
+        return refused(
+            walk_errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; "),
+            crate::observation::FailureClass::Reader,
+        );
+    }
     let mut reads = Vec::new();
-    let (_counts, mut coherence) = crate::application::maintenance_guard(plan.guard(), &mut reads);
+    let mut citation_failures = Vec::new();
+    let (_counts, mut coherence) =
+        crate::application::maintenance_guard(plan.guard(), &mut reads, &mut citation_failures);
     coherence.retain(|finding| {
         !matches!(
             finding,
@@ -1698,11 +1781,24 @@ pub fn maintain_generated_with_plan(
     let mut check_report = None;
     let mut targets = Vec::new();
     let mut skipped_pairs = Vec::new();
-    let mut directions = BTreeSet::<String>::new();
+    let invocation = crate::repair::Invocation { root, snapshot };
+    let mut repairs = Vec::new();
+    let mut acceptances = Vec::new();
     let mut unchanged_total = 0;
     let mut failures = coherence.len();
     for pair in &selected {
+        let subject = format!("{}/{}", pair.owner, pair.policy);
         let mut observation = observe(root, pair, plan.observation(pair), &mut check_report);
+        // Keep the first census even if check can reread the source. A partial
+        // citation graph only blocks a pair whose observer uses that graph.
+        if plan
+            .observation(pair)
+            .is_some_and(|route| matches!(route.observer(), Some(Observer::LabelGraph)))
+            && !citation_failures.is_empty()
+        {
+            record_failures(&mut observation, citation_failures.iter().cloned());
+            observation.complete = false;
+        }
         if mode == MaintenanceMode::Audit && !walk_errors.is_empty() {
             record_failures(&mut observation, walk_errors.iter().cloned());
             observation.complete = false;
@@ -1733,7 +1829,9 @@ pub fn maintain_generated_with_plan(
             observation
                 .explanations
                 .push("unsupported allowance rows require reviewed removal by hand".into());
-            directions.insert("review and remove unsupported allowance rows by hand".into());
+            repairs.push(crate::Repair::edit(format!(
+                "{subject} has unsupported allowance rows. Review and remove these rows by hand."
+            )));
         }
         let registered = registered_of(declared.lists.get(pair));
         let mut added = Vec::new();
@@ -1757,7 +1855,6 @@ pub fn maintain_generated_with_plan(
                 if observed > before {
                     growth.push(comparison.clone());
                     if mode != MaintenanceMode::Append {
-                        directions.insert("run burn --append to review remaining growth".into());
                         failures += 1;
                     }
                     if mode != MaintenanceMode::Write {
@@ -1786,7 +1883,6 @@ pub fn maintain_generated_with_plan(
                 } else if before > 0 && observed == 0 {
                     stale.push(comparison.clone());
                     if mode != MaintenanceMode::Write {
-                        directions.insert("run burn --write to remove unused capacity".into());
                         failures += 1;
                     }
                     if mode != MaintenanceMode::Append {
@@ -1795,7 +1891,6 @@ pub fn maintain_generated_with_plan(
                 } else if before > observed {
                     shrink.push(comparison.clone());
                     if mode != MaintenanceMode::Write {
-                        directions.insert("run burn --write to lower unused capacity".into());
                         failures += 1;
                     }
                     if mode != MaintenanceMode::Append {
@@ -1810,8 +1905,70 @@ pub fn maintain_generated_with_plan(
             {
                 lower_rows(rows, &observation.rows);
             }
+            if mode != MaintenanceMode::Write {
+                let (advice, review) = if !stale.is_empty()
+                    && !matches!(declared.lists.get(pair), Some(Rows::Allowances(_)))
+                {
+                    (
+                        Some(
+                            "If a file moved, move its row and reason. Otherwise remove the unused entries.",
+                        ),
+                        true,
+                    )
+                } else if !stale.is_empty() {
+                    (Some("Remove unused capacity."), false)
+                } else {
+                    (None, false)
+                };
+                if let Some(text) = advice {
+                    repairs.push(crate::Repair::action(
+                        format!("{subject} has unused entries. {text}"),
+                        Some(&invocation),
+                        crate::repair::Action::Lower(pair),
+                        review,
+                    ));
+                }
+                if !review && !shrink.is_empty() {
+                    repairs.push(crate::Repair::action(
+                        format!("{subject} has excess capacity. Lower unused capacity."),
+                        Some(&invocation),
+                        crate::repair::Action::Lower(pair),
+                        false,
+                    ));
+                }
+            }
+            if mode != MaintenanceMode::Append && !growth.is_empty() {
+                repairs.push(crate::Repair::edit(format!(
+                    "Run check and follow its repairs for {} and {}.",
+                    pair.owner, pair.policy
+                )));
+                let acceptance = crate::Repair::action(
+                    format!(
+                        "{subject} exceeds its allowance. Repair the excess first. Use append only to accept what remains after reviewing the whole pair."
+                    ),
+                    Some(&invocation),
+                    crate::repair::Action::Append(pair),
+                    false,
+                );
+                if acceptance != crate::Repair::None {
+                    acceptances.push(acceptance);
+                }
+            }
             unchanged_total += equal.len();
         } else {
+            for failure in &observation.sparse {
+                if let Finding::TraversalFailure { path, .. } = failure {
+                    repairs.push(crate::Repair::edit(format!(
+                        "{subject} skipped: {path} is marked skip-worktree. Restore it with git sparse-checkout disable, or clear a manual mark with git update-index --no-skip-worktree -- {path}."
+                    )));
+                }
+            }
+            if observation.failed && observation.sparse.is_empty() {
+                repairs.push(crate::Repair::edit(format!(
+                    "{subject} skipped. Repair the input and repeat the command. Reasons: {}",
+                    observation.explanations.join(", ")
+                )));
+            }
             skipped_pairs.push(serde_json::json!({
                 "owner": pair.owner, "policy": pair.policy, "family": pair.family,
                 "coverage": if observation.failed { "evaluation_failed" } else { "unavailable" },
@@ -1876,7 +2033,9 @@ pub fn maintain_generated_with_plan(
         .unwrap_or_default();
     failures += untolerable.len();
     if !untolerable.is_empty() {
-        directions.insert("repair remaining untolerable defects".into());
+        repairs.push(crate::Repair::edit(
+            "Some findings cannot be allowed. Repair the remaining findings at the reported sites.",
+        ));
     }
     let before = digest(&declared.bytes);
     let wrote = mode != MaintenanceMode::Audit && staged != declared.lists;
@@ -1899,7 +2058,7 @@ pub fn maintain_generated_with_plan(
             );
         }
         let path = root.join(DIRECTORY).join(LISTS_FILE);
-        if let Err(error) = replace_atomically(&path, rendered.as_bytes()) {
+        if let Err(error) = replace_atomically(root, &path, rendered.as_bytes()) {
             return refused(
                 format!("{}: {error}", path.display()),
                 crate::observation::FailureClass::Mutation,
@@ -1926,6 +2085,7 @@ pub fn maintain_generated_with_plan(
     } else {
         before_families
     };
+    repairs.extend(acceptances);
     let response = serde_json::json!({
         "operation": mode.as_str(), "root": root.display().to_string(),
         "families": families,
@@ -1933,7 +2093,7 @@ pub fn maintain_generated_with_plan(
         "unchanged_total": unchanged_total,
         "before_lists_sha256": before, "after_lists_sha256": after,
         "failures": failures, "converged": converged,
-        "directions": directions,
+        "repairs": repairs,
         "applied": mode != MaintenanceMode::Audit,
         "findings": untolerable,
     });

@@ -30,9 +30,13 @@ pub fn assemble_with_write_plan(plan: AssemblyWritePlan<'_>, write: bool) -> Ass
     let root = plan.root();
 
     let mut assemblies = Vec::new();
-    let mut findings: Vec<Finding> = Vec::new();
+    let mut findings = plan.guard().topology().corpus().listing_failures();
+    let inventory_available = findings.is_empty();
 
     for run in plan.publications().runs() {
+        if !inventory_available {
+            break;
+        }
         let assembly = run.assembly();
         let (assembled, mut assembly_findings) = {
             let _stage = crate::observation_span!("assemble.verify").entered();
@@ -56,20 +60,21 @@ pub fn assemble_with_write_plan(plan: AssemblyWritePlan<'_>, write: bool) -> Ass
             });
         }
 
-        let written = write && !assembled.draft && !fresh && {
-            let stage = crate::observation_span!("assemble.write").entered();
-            let (written, failed) = write_one(
-                root,
-                assembly,
-                assembled.text.as_deref(),
-                assembled.dormant,
-                &mut assembly_findings,
-            );
-            if failed {
-                refuse(&stage, FailureClass::Mutation);
-            }
-            written
-        };
+        let written =
+            write && !assembled.draft && !fresh && assembly_findings.iter().all(is_stale) && {
+                let stage = crate::observation_span!("assemble.write").entered();
+                let (written, failed) = write_one(
+                    root,
+                    assembly,
+                    assembled.text.as_deref(),
+                    assembled.dormant,
+                    &mut assembly_findings,
+                );
+                if failed {
+                    refuse(&stage, FailureClass::Mutation);
+                }
+                written
+            };
 
         assemblies.push(AssembledDocument {
             parts: crate::pattern::display_path(assembly.parts()),
@@ -88,7 +93,28 @@ pub fn assemble_with_write_plan(plan: AssemblyWritePlan<'_>, write: bool) -> Ass
 
     findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 
-    let reported: Vec<ReportedFinding> = findings.into_iter().map(ReportedFinding::from).collect();
+    let configuration_blocked = !write && !super::verify_write_guard(plan.guard()).1.is_empty();
+    let edited_target = existing_target(&findings).map(str::to_owned);
+    let reported: Vec<ReportedFinding> = findings
+        .into_iter()
+        .map(|finding| {
+            let writable = !write && matches!(finding, Finding::StaleAssembly { .. });
+            ReportedFinding::new(
+                finding,
+                false,
+                &crate::repair::Context {
+                    invocation: Some(crate::repair::Invocation {
+                        root,
+                        snapshot: plan.guard().snapshot(),
+                    }),
+                    writable,
+                    edited_target: edited_target.as_deref(),
+                    configuration_blocked,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
     let failures = reported
         .iter()
         .filter(|finding| finding.severity == Severity::Failure)
@@ -101,6 +127,17 @@ pub fn assemble_with_write_plan(plan: AssemblyWritePlan<'_>, write: bool) -> Ass
         failures,
         findings: reported,
     }
+}
+
+pub(super) fn existing_target(findings: &[Finding]) -> Option<&str> {
+    findings.iter().find_map(|finding| match finding {
+        Finding::StaleAssembly {
+            absent: false,
+            target,
+            ..
+        } => Some(target.as_str()),
+        _ => None,
+    })
 }
 
 const fn is_stale(finding: &Finding) -> bool {

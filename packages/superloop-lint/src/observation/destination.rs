@@ -8,6 +8,97 @@ use std::io;
 use std::path::Path;
 use superloop_file_publication::{PublicationChange, PublicationMode};
 
+/// Validate before creating directories as well as before opening a file.
+/// Inspect existing prefixes so a missing leaf cannot conceal a linked parent.
+/// The root itself is selected by the caller.
+pub(crate) fn project_path(root: &Path, path: &Path) -> io::Result<()> {
+    let relative = path.strip_prefix(root).map_err(|_| outside(path))?;
+    let mut prefix = root.to_owned();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => {
+                prefix.push(name);
+            }
+            std::path::Component::CurDir => continue,
+            _ => return Err(outside(relative)),
+        }
+        match prefix.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(io::Error::other(format!(
+                    "{} contains a symbolic link at {}. Replace the link with a regular file or directory inside the project.",
+                    relative.display(),
+                    prefix.strip_prefix(root).unwrap_or(relative).display()
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn outside(path: &Path) -> io::Error {
+    io::Error::other(format!(
+        "{} leaves the project. Use a relative path inside the project.",
+        path.display()
+    ))
+}
+
+/// Project inputs may share bytes through an internal alias.
+pub(crate) fn read_path(root: &Path, path: &Path) -> io::Result<std::path::PathBuf> {
+    let relative = path.strip_prefix(root).map_err(|_| outside(path))?;
+    if relative.components().any(|part| {
+        matches!(part, std::path::Component::ParentDir)
+            || part.as_os_str().eq_ignore_ascii_case(".git")
+    }) {
+        return Err(outside(relative));
+    }
+    let base = root.canonicalize()?;
+    // A missing leaf cannot settle whether an existing parent escapes.
+    // Stop at the first directory entry, including a dangling link.
+    let mut existing = path;
+    let mut missing = None;
+    while existing != root
+        && let Err(error) = existing.symlink_metadata()
+        && error.kind() == io::ErrorKind::NotFound
+    {
+        missing = Some(error);
+        existing = existing.parent().ok_or_else(|| outside(relative))?;
+    }
+    let resolved = existing.canonicalize().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::other(format!("{} contains a dangling link. Replace the link with a file or directory inside the project.", relative.display()))
+        } else {
+            error
+        }
+    })?;
+    if resolved.strip_prefix(base).is_ok_and(|suffix| {
+        !suffix
+            .components()
+            .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+    }) {
+        return missing.map_or(Ok(resolved), Err);
+    }
+    Err(io::Error::other(format!(
+        "{} resolves outside the project or into Git metadata. Replace the link with a regular file or directory inside the project.",
+        relative.display()
+    )))
+}
+
+pub(crate) fn read_text(root: &Path, path: &Path) -> io::Result<String> {
+    std::fs::read_to_string(read_path(root, path)?)
+}
+
+pub(crate) fn write_project(
+    root: &Path,
+    path: &Path,
+    contents: impl AsRef<[u8]>,
+) -> io::Result<()> {
+    project_path(root, path)?;
+    write(path, contents)
+}
+
 /// A missing referent does not make an existing link a bootstrap destination.
 #[must_use]
 pub fn absent(path: &Path, error: &io::Error) -> bool {

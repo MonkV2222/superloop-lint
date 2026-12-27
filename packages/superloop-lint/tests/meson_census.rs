@@ -181,10 +181,57 @@ fn the_graph_census_accepts_an_equal_declaration() {
 /// ´test:integration:the-graph-census-refuses-an-omitted-tracked-path´
 #[test]
 fn the_graph_census_refuses_an_omitted_tracked_path() {
+    let first = fixture();
+    fs::write(&first.declared, "\n\n").expect("blank rows");
+    let blank = census(&first, "^never$");
+    fs::write(&first.declared, "").expect("empty");
+    let empty = census(&first, "^never$");
+    assert_eq!(blank.status.code(), empty.status.code());
+    let entries = |reply: &Output| {
+        serde_json::from_slice::<serde_json::Value>(&reply.stdout).expect("census JSON")["refusals"]
+            .clone()
+    };
+    assert_eq!(entries(&blank), entries(&empty));
+    fs::write(&first.declared, " a b \n\n").expect("spaced filename");
+    assert_refusal_path(
+        &census(&first, "^never$"),
+        "stale_declared_path",
+        "%20a%20b%20",
+    );
     let fixture = fixture();
     let list = fs::read_to_string(&fixture.declared).expect("list");
     fs::write(&fixture.declared, list.replace("doc.md\n", "")).expect("short list");
     assert_refusal(&census(&fixture, "^never$"), "missing_path");
+    #[cfg(unix)]
+    unreadable_directory(&fixture);
+    fs::remove_file(fixture.root.path().join("doc.md")).expect("omit tracked file");
+    assert_refusal_path(
+        &census(&fixture, "^never$"),
+        "missing_tracked_path",
+        "doc.md",
+    );
+    let index = fixture.root.path().join(".git/index");
+    fs::write(index, "corrupt").expect("unreadable inventory");
+    let refused = census(&fixture, "^never$");
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(refused.stdout, b"");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("git ls-files --stage"));
+}
+
+#[cfg(unix)]
+fn unreadable_directory(checkout: &Fixture) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = checkout.root.path().join("closed");
+    fs::create_dir(&directory).expect("fixture directory");
+    let permissions = fs::metadata(&directory).expect("mode").permissions();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o000)).expect("deny enumeration");
+    let visible = fs::read_dir(&directory).is_ok();
+    let output = census(checkout, "^never$");
+    fs::set_permissions(directory, permissions).expect("restore mode");
+    if !visible {
+        assert_refusal_path(&output, "traversal_failure", "closed");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Permission denied"));
+    }
 }
 
 /// Stale declarations and exclusions are each rejected.
@@ -287,7 +334,8 @@ fn the_graph_census_accepts_required_contract_rows() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/census-required-ok.toml");
     let report_path = fixture.outputs.path().join("census.json");
     let stamp_path = fixture.outputs.path().join("census.stamp");
-    let build = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_superloop-lint"));
+    command
         .args(["census", "--root"])
         .arg(fixture.root.path())
         .arg("--declared")
@@ -299,13 +347,41 @@ fn the_graph_census_accepts_required_contract_rows() {
         .arg("--write-report")
         .arg(&report_path)
         .arg("--write-stamp")
-        .arg(&stamp_path)
-        .output()
-        .expect("run census build mode");
+        .arg(&stamp_path);
+    let build = command.output().expect("run census build mode");
     assert_eq!(build.status.code(), Some(0), "{:?}", build.stderr);
     assert_eq!(build.stdout, [] as [u8; 0]);
     assert!(report_path.is_file());
-    assert!(stamp_path.is_file());
+    assert_eq!(fs::metadata(&stamp_path).expect("success stamp").len(), 0);
+    fs::write(&stamp_path, "owned content").expect("foreign stamp");
+    assert_eq!(
+        command
+            .output()
+            .expect("foreign stamp refused")
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(fs::read(&stamp_path).expect("unchanged"), b"owned content");
+    fs::write(&stamp_path, "").expect("empty stamp");
+    fs::remove_file(fixture.root.path().join("has space.md")).expect("omit tracked file");
+    let before = fs::metadata(&stamp_path)
+        .expect("stamp")
+        .modified()
+        .expect("mtime");
+    let failed = command.output().expect("failed verdict");
+    assert_eq!(failed.status.code(), Some(3));
+    assert_eq!(
+        fs::metadata(&stamp_path)
+            .expect("stamp")
+            .modified()
+            .expect("mtime"),
+        before
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(report_path).expect("report")).expect("build report");
+    assert_eq!(report["clean"], false);
+    assert!(report.get("elapsed_micros").is_none());
 }
 
 /// Missing required plain files and directories receive the contract path in a refusal.

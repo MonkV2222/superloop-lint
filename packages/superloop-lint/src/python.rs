@@ -285,7 +285,7 @@ pub fn check_reader_readiness(
         return Ok(());
     };
     let path = crate::pattern::display_path(first.path());
-    let remedy = "selected Python files feed the label graph even without an active test profile; provide a working python3 on PATH with isolated mode, string AST constants, source end positions and the reader JSON protocol, or globally ignore those files to exclude them from every check; see sec:indexlinter:python-test-reading in packages/superloop-lint/README.md";
+    let remedy = "Use a python3 on PATH that accepts this syntax and supports isolated mode, string AST constants and source end positions.";
     let stage = crate::observation_span!("reader.probe").entered();
     let result = readiness_work(plan, sources, &path, remedy);
     if result.is_err() {
@@ -306,7 +306,7 @@ fn readiness_work(
     let output = Command::new("python3")
         .args(["-I", "-c", CAPABILITY_PROBE])
         .output()
-        .map_err(|error| format!("python3 cannot start for {path}: {error}; {remedy}"))?;
+        .map_err(|error| format!("python3 cannot start for {path}: {error}. Put a working python3 on PATH and retry. The label graph reads selected tests even without the test profile."))?;
     add_work(Counter::ReaderLaunches, 1);
     if !output.status.success() {
         return Err(format!(
@@ -328,7 +328,10 @@ fn readiness_work(
     for source in sources {
         add_work(Counter::ReadAttempts, 1);
         add_work(Counter::ReadOriginalAttempts, 1);
-        let Ok(text) = std::fs::read_to_string(plan.root().join(source.path())) else {
+        let Ok(text) = crate::observation::destination::read_text(
+            plan.root(),
+            &plan.root().join(source.path()),
+        ) else {
             add_work(Counter::ReadFailures, 1);
             continue;
         };

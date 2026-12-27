@@ -9,6 +9,14 @@ use crate::{
 };
 use superloop_lint::observation::{FailureClass, refuse};
 
+fn refuse_reads(findings: &[superloop_lint::Finding]) -> ExitCode {
+    policy::mark_refusal(FailureClass::Reader);
+    for failure in findings {
+        tracing::error!(target: "superloop_lint", "{failure}");
+    }
+    output::ExitClass::Failure.exit_code()
+}
+
 const fn finalizer_class(error: &checker_output::CheckResultError) -> FailureClass {
     match error {
         checker_output::CheckResultError::InconsistentRuntime(_) => FailureClass::Reader,
@@ -51,7 +59,10 @@ pub fn run_citation_sites(
     plan: &ExecutionPlan,
     output: &checker_output::CheckOutputArgs,
 ) -> ExitCode {
-    let report = superloop_lint::citation_sites_with_plan(plan);
+    let report = match superloop_lint::citation_sites_with_plan(plan) {
+        Ok(report) => report,
+        Err(failures) => return refuse_reads(&failures),
+    };
     let publication = superloop_lint::observation_span!("publication.result");
     let _guard = publication.clone().entered();
     if let Err(error) = checker_output::finish_check_command(COMMAND, output, &report) {
@@ -73,7 +84,8 @@ pub fn run_export(
 ) -> ExitCode {
     let document = match export_versioned_with_plan(plan, owner) {
         Ok(document) => document,
-        Err(refusal) => {
+        Err(superloop_lint::ExportError::Reads(failures)) => return refuse_reads(&failures),
+        Err(superloop_lint::ExportError::Selection(refusal)) => {
             let class = if owner.is_none() && plan.snapshot().export_prefix().is_none()
                 || owner.is_some_and(|name| {
                     !plan.snapshot().owners().iter().any(|known| known == name)
@@ -164,7 +176,10 @@ pub fn run_report(plan: &ExecutionPlan, cites: Option<&str>, hubs: usize) -> Exi
         }
     };
 
-    let report = report_with_plan(plan, label.as_ref(), hubs);
+    let report = match report_with_plan(plan, label.as_ref(), hubs) {
+        Ok(report) => report,
+        Err(failures) => return refuse_reads(&failures),
+    };
 
     tracing::info!(target: "superloop_lint",
         sources_scanned = report.sources_scanned,
@@ -186,7 +201,10 @@ pub fn run_report(plan: &ExecutionPlan, cites: Option<&str>, hubs: usize) -> Exi
 
 /// Count the corpus's claims and emit the coverage report.
 pub fn run_coverage(plan: &ExecutionPlan, uncited: usize) -> ExitCode {
-    let report = coverage_with_plan(plan, uncited);
+    let report = match coverage_with_plan(plan, uncited) {
+        Ok(report) => report,
+        Err(failures) => return refuse_reads(&failures),
+    };
 
     tracing::info!(target: "superloop_lint",
         sources_scanned = report.sources_scanned,
@@ -212,7 +230,10 @@ pub fn run_coverage(plan: &ExecutionPlan, uncited: usize) -> ExitCode {
 
 /// Measure the corpus's shape and emit the report.
 pub fn run_shape(plan: &ExecutionPlan) -> ExitCode {
-    let report = shape_with_plan(plan);
+    let report = match shape_with_plan(plan) {
+        Ok(report) => report,
+        Err(failures) => return refuse_reads(&failures),
+    };
 
     tracing::info!(target: "superloop_lint",
         sources_scanned = report.sources_scanned,

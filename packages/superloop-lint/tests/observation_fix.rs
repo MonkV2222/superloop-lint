@@ -145,6 +145,11 @@ fn fix_mutation_preserves_unobserved_bytes() {
 fn fix_dirty_admission_refuses_before_publication() {
     let root = tempfile::tempdir().expect("fixture root");
     todo_fixture(root.path());
+    write(
+        root.path(),
+        "src/a.rs",
+        "// TODO: preserve the unstaged edit\n",
+    );
     let before = fs::read(root.path().join("src/a.rs")).expect("source");
     let output = observable(root.path(), &["fix", "--profile", "todo", "--write"]);
     assert_eq!(output.status.code(), Some(1));

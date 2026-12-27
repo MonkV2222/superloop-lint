@@ -59,13 +59,10 @@
 //! ninety-one hand-tracked promises retire, because a promise that survives the
 //! retirement as a claim is a promise a query can find.
 //!
-//! Wave N1 settles what the two carriers come to, on the owner's ruling of
-//! 2026-08-20: there is one resolution space, and a label is citable from either
-//! surface whatever kind it is and whichever surface minted it. The code carrier
-//! is the half that was missing — it hands the engine every mint standing in
-//! code, so a notice and a claim become citable at last, and it reads the
-//! citations a package's commentary stands, so code may cite as prose does. A
-//! profile's standard place stays that profile's own.
+//! Prose can cite a definition in code, and a comment can cite a prose head.
+//! The code carrier supplies definitions and citations to the same resolution
+//! space as Markdown. Profiles own their standard places so the general reader
+//! never diagnoses the same span a second time.
 //!
 //! Wave C1 adds the third inventory profile, ADR-T-018's constant profile, and
 //! with it the calculus's first adopted standard place for a generated mint. Its
@@ -84,7 +81,7 @@
 mod abnf;
 mod adoption;
 mod application;
-pub use application::observation_profile;
+pub use application::{ReadError, observation_profile};
 mod areas;
 mod assembly;
 mod burn;
@@ -134,6 +131,7 @@ mod python;
 mod reference;
 mod refused;
 mod registry;
+mod repair;
 mod report;
 mod residual;
 mod retired;
@@ -211,13 +209,13 @@ pub use engine::{
     Analysis, CitationEdge, ImportSite, MintNode, ReferenceGraph, ResolvedCitation, Surface,
     analyze,
 };
-pub use export::citation_targets;
 pub use export::{
     CitationSites, ExportReport, ExportReportV2, KindRelation, LabelRow, LabelRowV2,
     RegistryDocument, RegistryDocumentV2, RegistrySourceV2, ResolvedCitationSite,
     VersionedRegistryDocument, citation_sites_with_plan, export_versioned_with_plan,
     export_with_plan, write_export, write_versioned_export,
 };
+pub use export::{ExportError, citation_targets};
 pub use export::{UNPUBLISHED_PATH, UnpublishedLabel, UnpublishedLabels};
 pub use finding::{Finding, Location, MissingLabelReason, Severity, UnwarrantedPinReason};
 pub use fix::{FixOutcome, fix_profile, fix_todos, is_tree_dirty};
@@ -235,7 +233,7 @@ pub use index::{
 };
 pub use interchange::SelectionPlan as InterchangeSelectionPlan;
 pub use label::{Label, Prefix};
-pub use layers::{LayerAnalysis, Reach, derive_reach, verify_layers};
+pub use layers::{ImportObstacle, LayerAnalysis, Reach, derive_reach, verify_layers};
 pub use leader::{CATALOG as LEADER_CATALOG, Leader, catalogued as catalogued_leader};
 pub use legacy::{LegacyRule, Mark, SECTION_MARK, read_mark, scan_legacy, scan_regions, scan_text};
 pub use matrix::{
@@ -273,6 +271,7 @@ pub use reference::{
     is_self_reference,
 };
 pub use registry::{HeadDefect, KindRegistry, RUNG_KIND, Row, Status, fixture_kind_registry};
+pub use repair::Repair;
 pub use report::{
     ActivationCounts, AssembleReport, AssembledDocument, AssemblyCounts, BurnCounts, BurnReport,
     BurnedFamily, CheckReport, ConfigurationCounts, CoverageReport, FixReport, GraphReport, Passes,

@@ -29,10 +29,9 @@
 //!
 //! # The dirty-tree refusal
 //!
-//! A sweep across thousands of files is only reviewable against a clean starting
-//! point, so the fix mode refuses to run when the working tree has changes,
-//! unless the caller insists. The refusal is a precondition, not a rule of the
-//! calculus.
+//! Staged work provides a baseline for reviewing a sweep with git diff. Keep
+//! unstaged tracked edits and untracked destinations out of that diff unless
+//! the caller explicitly admits them.
 //!
 //! # The second profile's sweep
 //!
@@ -91,9 +90,7 @@
 //! | [`restores_a_perturbed_notice_to_the_canonical_form`] | fix | A notice perturbed by hand is restored to exactly the bytes the sweep writes from a clean line — not merely to something the reader accepts. The canonical form is taken from the writer itself rather than typed into the test, so the guarantee cannot drift with the writer: a label that is not the derivation, a label of the wrong area, and no label at all all converge on the one form, and the restored line then stands. |
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Serialize;
 
@@ -141,30 +138,88 @@ pub struct FixOutcome {
     pub refused: usize,
     /// How many files the sweep rewrote.
     pub files_changed: usize,
+    #[serde(skip)]
+    destinations: Vec<PathBuf>,
 }
 
-/// Whether the working tree at a root has uncommitted changes.
+/// Whether tracked work differs from the index.
 ///
 /// # Errors
-///
-/// Returns a message when the tree's state cannot be established at all, which
-/// the caller must treat as a refusal rather than as a clean tree.
+/// Returns a refusal if Git cannot establish the staged baseline.
 pub fn is_tree_dirty(root: &Path) -> Result<bool, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["status", "--porcelain"])
+    // Status can compare working files through configured clean filters.
+    // Use the bytes on disk and refuse any difference from staged bytes.
+    let filters = superloop_publication_profile::git(root)
+        .args([
+            "config",
+            "-z",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\..*\.(clean|process)$",
+        ])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !matches!(filters.status.code(), Some(0 | 1)) {
+        return Err(String::from_utf8_lossy(&filters.stderr).trim().to_owned());
+    }
+    let mut status = superloop_publication_profile::git(root);
+    for name in filters
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|key| !key.is_empty())
+    {
+        let key = std::str::from_utf8(name).map_err(|error| error.to_string())?;
+        if key.contains('=') {
+            return Err(
+                "Git filter name contains '='. Rename the filter before applying the sweep."
+                    .to_owned(),
+            );
+        }
+        let (driver, _) = key.rsplit_once('.').ok_or("Malformed Git filter key")?;
+        status.arg("-c").arg(format!("{key}="));
+        status.arg("-c").arg(format!("{driver}.required=false"));
+    }
+    let output = status
+        .args([
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ])
         .output()
         .map_err(|error| format!("could not run git: {error}"))?;
-
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-
-    Ok(!output.stdout.is_empty())
+    Ok(output.stdout.split(|byte| *byte == 0).any(|record| {
+        !record.is_empty() && (record.get(1) != Some(&b' ') || record.starts_with(b"U"))
+    }))
 }
 
-fn read_original(path: &Path, test_profile: bool) -> std::io::Result<String> {
+impl FixOutcome {
+    /// An untracked file matters only if this preview would rewrite it.
+    ///
+    /// # Errors
+    /// Returns a refusal when Git cannot list the index.
+    pub fn touches_untracked(&self, root: &Path) -> Result<bool, String> {
+        let listing = superloop_publication_profile::git(root)
+            .args(["ls-files", "-z", "--cached"])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !listing.status.success() {
+            return Err(String::from_utf8_lossy(&listing.stderr).trim().to_owned());
+        }
+        let tracked: std::collections::BTreeSet<_> =
+            listing.stdout.split(|byte| *byte == 0).collect();
+        Ok(self.destinations.iter().any(|path| {
+            crate::pattern::path_bytes(path).is_none_or(|name| !tracked.contains(name.as_slice()))
+        }))
+    }
+}
+
+fn read_original(root: &Path, path: &Path, test_profile: bool) -> std::io::Result<String> {
     use crate::observation::{Counter, add};
     let span = if test_profile {
         crate::observation_span!("fix.test.original")
@@ -174,7 +229,7 @@ fn read_original(path: &Path, test_profile: bool) -> std::io::Result<String> {
     let _stage = span.entered();
     add(Counter::ReadAttempts, 1);
     add(Counter::ReadOriginalAttempts, 1);
-    let result = fs::read_to_string(path);
+    let result = crate::observation::destination::read_text(root, path);
     match &result {
         Ok(text) => {
             add(Counter::FilesRead, 1);
@@ -199,30 +254,18 @@ pub fn fix_profile(
 ) -> (FixOutcome, Vec<Finding>) {
     let mut outcome = FixOutcome::default();
     let mut findings = Vec::new();
-    let mut by_file: BTreeMap<PathBuf, Vec<&CoveredAsset>> = BTreeMap::new();
-    let mut name_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
-
+    let mut by_file = BTreeMap::<PathBuf, Vec<&CoveredAsset>>::new();
+    let name_counts = test_names(assets);
     for asset in assets {
         outcome.covered += 1;
-        *name_counts
-            .entry((
-                asset.test().owner().to_owned(),
-                asset.test().function().to_owned(),
-            ))
-            .or_default() += 1;
         by_file
             .entry(asset.test().path().to_path_buf())
             .or_default()
             .push(asset);
     }
 
-    let python = PythonSweepContext {
-        name_counts: &name_counts,
-        dry_run,
-    };
-
     for (path, file_assets) in by_file {
-        let text = match read_original(&root.join(&path), true) {
+        let text = match read_original(root, &root.join(&path), true) {
             Ok(text) => text,
             Err(error) => {
                 findings.push(Finding::TraversalFailure {
@@ -236,17 +279,26 @@ pub fn fix_profile(
         if crate::python::is_python(&path) {
             let rewritten = {
                 let _stage = crate::observation_span!("fix.test.verify").entered();
-                crate::observation::add(
-                    crate::observation::Counter::ItemsInspected,
-                    u64::try_from(file_assets.len()).unwrap_or(u64::MAX),
-                );
-                fix_python_file(&python, &text, &file_assets, &mut outcome, &mut findings)
+                inspected(file_assets.len());
+                fix_python_file(
+                    &name_counts,
+                    &text,
+                    &file_assets,
+                    &mut outcome,
+                    &mut findings,
+                )
             };
             if let Some(rewritten) = rewritten {
+                outcome.destinations.push(path.clone());
+                if dry_run {
+                    continue;
+                }
                 let _stage = crate::observation_span!("fix.test.mutate").entered();
-                if let Err(error) =
-                    crate::observation::destination::write(root.join(&path), rewritten)
-                {
+                if let Err(error) = crate::observation::destination::write_project(
+                    root,
+                    &root.join(&path),
+                    rewritten,
+                ) {
                     findings.push(Finding::TraversalFailure {
                         path: crate::pattern::display_path(&path),
                         message: error.to_string(),
@@ -259,10 +311,7 @@ pub fn fix_profile(
         let mut edits = Vec::new();
 
         let verify = crate::observation_span!("fix.test.verify").entered();
-        crate::observation::add(
-            crate::observation::Counter::ItemsInspected,
-            u64::try_from(file_assets.len()).unwrap_or(u64::MAX),
-        );
+        inspected(file_assets.len());
         for asset in file_assets {
             match plan(asset) {
                 Ok(None) => outcome.unchanged += 1,
@@ -291,6 +340,7 @@ pub fn fix_profile(
         }
 
         outcome.files_changed += 1;
+        outcome.destinations.push(path.clone());
 
         if dry_run {
             continue;
@@ -301,7 +351,9 @@ pub fn fix_profile(
         let rewritten = apply(&text, &mut edits);
 
         let _stage = crate::observation_span!("fix.test.mutate").entered();
-        if let Err(error) = crate::observation::destination::write(root.join(&path), rewritten) {
+        if let Err(error) =
+            crate::observation::destination::write_project(root, &root.join(&path), rewritten)
+        {
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),
@@ -312,13 +364,26 @@ pub fn fix_profile(
     (outcome, findings)
 }
 
-struct PythonSweepContext<'a> {
-    name_counts: &'a BTreeMap<(String, String), usize>,
-    dry_run: bool,
+fn test_names(assets: &[CoveredAsset]) -> BTreeMap<(String, String), usize> {
+    let mut counts = BTreeMap::new();
+    for asset in assets {
+        let test = asset.test();
+        *counts
+            .entry((test.owner().to_owned(), test.function().to_owned()))
+            .or_default() += 1;
+    }
+    counts
+}
+
+fn inspected(count: usize) {
+    crate::observation::add(
+        crate::observation::Counter::ItemsInspected,
+        u64::try_from(count).unwrap_or(u64::MAX),
+    );
 }
 
 fn fix_python_file(
-    context: &PythonSweepContext<'_>,
+    name_counts: &BTreeMap<(String, String), usize>,
     text: &str,
     assets: &[&CoveredAsset],
     outcome: &mut FixOutcome,
@@ -328,8 +393,7 @@ fn fix_python_file(
         .iter()
         .map(|asset| {
             let function = asset.test();
-            let colliding = context
-                .name_counts
+            let colliding = name_counts
                 .get(&(function.owner().to_owned(), function.function().to_owned()))
                 .is_some_and(|count| *count > 1);
             (
@@ -356,9 +420,7 @@ fn fix_python_file(
             }
             if rewritten != text {
                 outcome.files_changed += 1;
-                if !context.dry_run {
-                    pending = Some(rewritten);
-                }
+                pending = Some(rewritten);
             }
         }
         Err(reason) => {
@@ -406,7 +468,7 @@ pub fn fix_todos(
     }
 
     for (path, file_notices) in by_file {
-        let text = match read_original(&root.join(&path), false) {
+        let text = match read_original(root, &root.join(&path), false) {
             Ok(text) => text,
             Err(error) => {
                 findings.push(Finding::TraversalFailure {
@@ -468,6 +530,7 @@ pub fn fix_todos(
         }
 
         outcome.files_changed += 1;
+        outcome.destinations.push(path.clone());
 
         if dry_run {
             continue;
@@ -478,7 +541,9 @@ pub fn fix_todos(
         let rewritten = apply(&text, &mut edits);
 
         let _stage = crate::observation_span!("fix.todo.mutate").entered();
-        if let Err(error) = crate::observation::destination::write(root.join(&path), rewritten) {
+        if let Err(error) =
+            crate::observation::destination::write_project(root, &root.join(&path), rewritten)
+        {
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),

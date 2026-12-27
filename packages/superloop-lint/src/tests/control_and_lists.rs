@@ -385,30 +385,16 @@ fn generated_path_count_moves_in_one_direction_at_a_time() {
     );
     let remaining_growth = generated(root.path(), MaintenanceMode::Write);
     assert!(remaining_growth["failures"].as_u64().unwrap_or_default() > 0);
-    assert!(
-        remaining_growth["directions"]
-            .as_array()
-            .expect("directions")
-            .iter()
-            .any(|direction| direction
-                .as_str()
-                .is_some_and(|text| text.contains("burn --append")))
-    );
+    assert_eq!(remaining_growth["repairs"][0]["kind"], "edit");
+    assert_eq!(remaining_growth["repairs"][1]["kind"], "accept");
     write(
         root.path(),
         "packages/project-b/docs/note.md",
         "As §10.3 requires.\n",
     );
     let remaining_shrink = generated(root.path(), MaintenanceMode::Append);
-    assert!(
-        remaining_shrink["directions"]
-            .as_array()
-            .expect("directions")
-            .iter()
-            .any(|direction| direction
-                .as_str()
-                .is_some_and(|text| text.contains("burn --write")))
-    );
+    assert_eq!(remaining_shrink["repairs"][0]["kind"], "command");
+    assert_eq!(remaining_shrink["repairs"][0]["argv"][1], "burn");
     let third = generated(root.path(), MaintenanceMode::Write);
     assert_eq!(third["failures"], 0, "write fixed stale path count");
     assert!(
@@ -523,16 +509,7 @@ fn unsupported_allowance_row_explains_manual_removal() {
             .any(|reason| reason.as_str().is_some_and(|text| text.contains("remov"))),
         "{response}"
     );
-    assert!(
-        response["directions"]
-            .as_array()
-            .expect("directions")
-            .iter()
-            .any(|direction| direction
-                .as_str()
-                .is_some_and(|text| text.contains("by hand"))),
-        "{response}"
-    );
+    assert_eq!(response["repairs"][0]["kind"], "edit");
     assert_eq!(std::fs::read(path).expect("after"), before);
 }
 
@@ -749,12 +726,16 @@ fn analysis_tolerance_stays_aligned_beside_unused_capacity() {
         .iter()
         .find(|row| matches!(row.finding, Finding::UnresolvedCitation { .. }))
         .expect("untolerated citation");
+    assert!(!advice.message.contains("--append"));
+    assert!(matches!(advice.repair, crate::Repair::Edit { .. }));
+    let audit = generated(root.path(), MaintenanceMode::Audit);
+    assert_eq!(audit["repairs"][0]["kind"], "edit");
+    assert_eq!(audit["repairs"][1]["kind"], "accept");
     assert!(
-        advice
-            .message
-            .contains("--owner PROJECTA --policy labels.citations-local-resolve"),
-        "{}",
-        advice.message
+        audit["repairs"][0]["text"]
+            .as_str()
+            .expect("edit")
+            .contains("check")
     );
     let appended = generated(root.path(), MaintenanceMode::Append);
     assert_eq!(appended["failures"], 0, "{appended}");
@@ -774,12 +755,13 @@ fn analysis_tolerance_stays_aligned_beside_unused_capacity() {
         .iter()
         .find(|row| matches!(row.finding, Finding::UnusedAllowanceCapacity { .. }))
         .expect("unused row");
+    assert_eq!(citation.repair, crate::Repair::None);
     assert!(citation.tolerated, "{:?}", report.findings);
     assert!(!capacity.tolerated, "{:?}", report.findings);
     assert!(
         capacity
             .message
-            .contains(&format!("--root {}", root.path().display()))
+            .contains(&format!("--root '{}'", root.path().display()))
     );
 }
 

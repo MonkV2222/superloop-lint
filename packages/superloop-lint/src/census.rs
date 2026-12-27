@@ -65,7 +65,6 @@
 
 #[cfg(test)]
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use syn::spanned::Spanned;
@@ -304,7 +303,7 @@ pub fn take_census(
                 continue;
             }
 
-            let text = match fs::read_to_string(root.join(&path)) {
+            let text = match crate::observation::destination::read_text(root, &root.join(&path)) {
                 Ok(text) => text,
                 Err(error) => {
                     findings.push(Finding::TraversalFailure {
@@ -347,7 +346,7 @@ pub fn take_planned_census_prepared(
 
     for source in sources {
         let path = source.path();
-        let text = match fs::read_to_string(root.join(path)) {
+        let text = match crate::observation::destination::read_text(root, &root.join(path)) {
             Ok(text) => text,
             Err(error) => {
                 findings.push(Finding::TraversalFailure {

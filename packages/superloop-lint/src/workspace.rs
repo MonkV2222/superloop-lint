@@ -37,8 +37,6 @@
 //! | [`reports_a_member_without_a_package_name`] | owner | cites (´claim:owner:a-manifest-that-cannot-be-read-is-reported-not-skipped´) |
 //! | [`orders_discovered_packages_by_crate_name`] | owner | Owners order by crate name rather than by where they sit on disk, so a report's ordering follows the names a reader knows and does not shift when a package is moved between directories. |
 
-#[cfg(test)]
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -135,18 +133,17 @@ pub fn retiring_read_workspace(root: &Path) -> (Vec<Package>, Vec<Finding>) {
         return (packages, findings);
     };
 
-    let members = manifest
+    let mut members = manifest
         .get("workspace")
         .and_then(|workspace| workspace.get("members"))
-        .and_then(toml::Value::as_array);
-
-    let Some(members) = members else {
-        findings.push(Finding::TraversalFailure {
-            path: "Cargo.toml".to_owned(),
-            message: "the root manifest declares no workspace members".to_owned(),
-        });
-        return (packages, findings);
-    };
+        .and_then(toml::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if manifest.contains_key("package")
+        && !members.iter().any(|member| member.as_str() == Some("."))
+    {
+        members.push(toml::Value::String(".".to_owned()));
+    }
 
     for member in members {
         let Some(member) = member.as_str() else {
@@ -190,7 +187,7 @@ fn read_manifest(
     findings: &mut Vec<Finding>,
 ) -> Option<toml::Table> {
     let relative = manifest_path(directory);
-    let text = match fs::read_to_string(root.join(&relative)) {
+    let text = match crate::observation::destination::read_text(root, &root.join(&relative)) {
         Ok(text) => text,
         Err(error) => {
             findings.push(Finding::TraversalFailure {
