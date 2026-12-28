@@ -26,9 +26,9 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use crate::finding::Finding;
-use crate::partition::{retiring_attribution as attribution, retiring_verify as verify};
+
 use crate::pattern::BytePath;
-use crate::plan::CorpusPlan;
+use crate::plan::{CorpusPlan, PartitionPlan};
 use crate::snapshot::{Configuration, Snapshot, configuration};
 use crate::test_support::{byte_named_fixture, initialise_and_track};
 use crate::universe::UniverseKind;
@@ -116,6 +116,12 @@ fn surviving(root: &Path) -> Vec<BytePath> {
     corpus.base().to_vec()
 }
 
+fn partition(root: &Path, snapshot: &Snapshot) -> PartitionPlan {
+    let shape = snapshot.shape();
+    let corpus = CorpusPlan::compile(root, shape.universe(), shape.ignore());
+    PartitionPlan::compile(snapshot.partitions(), &corpus)
+}
+
 /// The universe carries every tracked path at every depth and nothing else:
 /// an empty directory contributes nothing, and no ignore-file, hidden-path
 /// or generated-artifact convention removes a tracked entry. An implicit
@@ -186,14 +192,16 @@ fn the_version_control_store_is_absent_and_its_rule_is_idle() {
     );
 
     let vcs = "{ name = \"vcs-metadata\", pattern = '%s\".git\" [ \"/\" *VCHAR ]' }";
-    let (counts, findings) = verify(
+    let planned = partition(
+        root.path(),
         &snapshot(
             root.path(),
             "{ name = \"crate-sources\", owner = \"PROJECTA\", pattern = '%s\"src\" [ \"/\" *VCHAR ]' }",
             vcs,
         ),
-        &paths,
     );
+    let counts = planned.counts();
+    let findings = planned.findings();
 
     assert_eq!(counts.universe, 1);
     assert_eq!(
@@ -288,8 +296,9 @@ fn untracked_working_copy_content_is_not_the_repository() {
     // account the tracked tree leave nothing unaccounted, however much
     // untracked material stands beside it.
     let partitions = "{ name = \"crate-sources\", owner = \"PROJECTA\", pattern = '%s\"src\" [ \"/\" *VCHAR ]' }, { name = \"decision-records\", owner = \"PROJECTA\", pattern = '%s\"adr\" [ \"/\" *VCHAR ]' }";
-    let paths = surviving(root.path());
-    let (counts, findings) = verify(&snapshot(root.path(), partitions, ""), &paths);
+    let planned = partition(root.path(), &snapshot(root.path(), partitions, ""));
+    let counts = planned.counts();
+    let findings = planned.findings();
 
     assert_eq!(counts.universe, 2);
     assert_eq!(counts.accounted, 2);
@@ -315,27 +324,31 @@ fn a_path_that_is_not_text_is_accounted_by_its_bytes() {
     let paths = surviving(root.path());
     assert_eq!(paths.len(), 2);
 
-    let (counts, findings) = verify(
+    let planned = partition(
+        root.path(),
         &snapshot(
             root.path(),
             "{ name = \"everything\", owner = \"PROJECTA\", pattern = '*PATHCHAR' }",
             "",
         ),
-        &paths,
     );
+    let counts = planned.counts();
+    let findings = planned.findings();
     assert_eq!(counts.universe, 2);
     assert_eq!(counts.accounted, 2);
     assert_eq!(counts.unaccounted, 0);
     assert!(findings.is_empty(), "{findings:?}");
 
-    let (counts, findings) = verify(
+    let planned = partition(
+        root.path(),
         &snapshot(
             root.path(),
             "{ name = \"crate-sources\", owner = \"PROJECTA\", pattern = '%s\"src\" [ \"/\" *VCHAR ]' }",
             "",
         ),
-        &paths,
     );
+    let counts = planned.counts();
+    let findings = planned.findings();
     assert_eq!(counts.universe, 2);
     assert_eq!(counts.accounted, 1);
     assert_eq!(counts.unaccounted, 1);
@@ -366,8 +379,9 @@ fn the_excluded_set_is_an_orderless_union() {
 
     for excluded in [&forward, &backward] {
         let root = tree(&[("a/b/c.rs", ""), ("a/d.rs", ""), ("src/lib.rs", "")]);
-        let paths = surviving(root.path());
-        let (counts, findings) = verify(&snapshot(root.path(), partitions, excluded), &paths);
+        let planned = partition(root.path(), &snapshot(root.path(), partitions, excluded));
+        let counts = planned.counts();
+        let findings = planned.findings();
 
         assert_eq!(counts.excluded, 2);
         assert_eq!(counts.surviving, 1);
@@ -388,17 +402,18 @@ fn the_excluded_set_is_an_orderless_union() {
 #[test]
 fn each_exclusion_rule_is_tallied_under_its_own_name() {
     let root = tree(&[("a/b/c.rs", ""), ("a/d.rs", ""), ("src/lib.rs", "")]);
-    let paths = surviving(root.path());
     let excluded = "{ name = \"wide\", pattern = '%s\"a\" [ \"/\" *VCHAR ]' }, \
              { name = \"narrow\", pattern = '%s\"a/b\" [ \"/\" *VCHAR ]' }";
-    let (counts, findings) = verify(
+    let planned = partition(
+        root.path(),
         &snapshot(
             root.path(),
             "{ name = \"crate-sources\", owner = \"PROJECTA\", pattern = '%s\"src\" [ \"/\" *VCHAR ]' }",
             excluded,
         ),
-        &paths,
     );
+    let counts = planned.counts();
+    let findings = planned.findings();
 
     // Two paths left the universe, and the tallies name which rule excused
     // each: the wide rule reached both, the narrow one reached the nested
@@ -414,14 +429,15 @@ fn each_exclusion_rule_is_tallied_under_its_own_name() {
     // A rule that excuses nothing is absent from the tally rather than
     // present at zero, because the map answers which rule excused a path.
     let quiet = "{ name = \"quiet\", pattern = '%s\"nothing\" [ \"/\" *VCHAR ]' }";
-    let (counts, _findings) = verify(
+    let planned = partition(
+        root.path(),
         &snapshot(
             root.path(),
             "{ name = \"two-trees\", owner = \"PROJECTA\", pattern = '( %s\"src\" / %s\"a\" ) [ \"/\" *VCHAR ]' }",
             quiet,
         ),
-        &paths,
     );
+    let counts = planned.counts();
 
     assert_eq!(counts.excluded, 0);
     assert!(counts.excluded_by.is_empty());
@@ -436,15 +452,16 @@ fn each_exclusion_rule_is_tallied_under_its_own_name() {
 #[test]
 fn an_unaccounted_path_is_named_rather_than_assumed() {
     let root = tree(&[("src/lib.rs", ""), ("stray.md", "")]);
-    let paths = surviving(root.path());
-    let (counts, findings) = verify(
+    let planned = partition(
+        root.path(),
         &snapshot(
             root.path(),
             "{ name = \"crate-sources\", owner = \"PROJECTA\", pattern = '%s\"src\" [ \"/\" *VCHAR ]' }",
             "",
         ),
-        &paths,
     );
+    let counts = planned.counts();
+    let findings = planned.findings();
 
     assert_eq!(counts.unaccounted, 1);
     assert_eq!(counts.accounted, 1);
@@ -466,15 +483,16 @@ fn an_unaccounted_path_is_named_rather_than_assumed() {
 #[test]
 fn a_path_tail_core_rule_accounts_for_every_byte_but_nul() {
     let root = tree(&[("docs/日本語.md", ""), ("docs/read me.md", "")]);
-    let paths = surviving(root.path());
-    let (counts, findings) = verify(
+    let planned = partition(
+        root.path(),
         &snapshot(
             root.path(),
             "{ name = \"documentation\", owner = \"PROJECTA\", pattern = '%s\"docs/\" *PATHCHAR' }",
             "",
         ),
-        &paths,
     );
+    let counts = planned.counts();
+    let findings = planned.findings();
 
     assert_eq!(counts.accounted, 2);
     assert_eq!(counts.unaccounted, 0);
@@ -490,9 +508,10 @@ fn a_path_tail_core_rule_accounts_for_every_byte_but_nul() {
 #[test]
 fn exclusivity_is_stated_at_the_row() {
     let root = tree(&[("src/lib.rs", "")]);
-    let paths = surviving(root.path());
     let partitions = "{ name = \"crate-sources\", owner = \"PROJECTA\", pattern = '%s\"src\" [ \"/\" *VCHAR ]' }, { name = \"crate-root\", owner = \"PROJECTA\", pattern = '%s\"src/lib.rs\"' }";
-    let (counts, findings) = verify(&snapshot(root.path(), partitions, ""), &paths);
+    let planned = partition(root.path(), &snapshot(root.path(), partitions, ""));
+    let counts = planned.counts();
+    let findings = planned.findings();
 
     assert_eq!(counts.multiply_accounted, 1);
     assert_eq!(counts.accounted, 0);
@@ -513,15 +532,16 @@ fn exclusivity_is_stated_at_the_row() {
 #[test]
 fn an_exclusion_and_inclusion_overlap_is_not_double_accounting() {
     let root = tree(&[("src/lib.rs", ""), ("src/generated.rs", "")]);
-    let paths = surviving(root.path());
-    let (counts, findings) = verify(
+    let planned = partition(
+        root.path(),
         &snapshot(
             root.path(),
             "{ name = \"crate-sources\", owner = \"PROJECTA\", pattern = '%s\"src\" [ \"/\" *VCHAR ]' }",
             "{ name = \"generated\", pattern = '%s\"src/generated.rs\"' }",
         ),
-        &paths,
     );
+    let counts = planned.counts();
+    let findings = planned.findings();
 
     assert_eq!(counts.excluded, 1);
     assert_eq!(counts.accounted, 1);
@@ -541,14 +561,14 @@ fn attribution_follows_the_one_accounting_row() {
         ("packages/project-b/src/lib.rs", ""),
         ("stray.md", ""),
     ]);
-    let paths = surviving(root.path());
     let partitions = "{ name = \"crate-sources\", owner = \"PROJECTA\", pattern = '%s\"src\" [ \"/\" *VCHAR ]' }, { name = \"project-b-package\", owner = \"PROJECTB\", pattern = '%s\"packages/project-b\" [ \"/\" *VCHAR ]' }";
     let snapshot = snapshot(root.path(), partitions, "");
 
-    let attributed = attribution(&snapshot, &paths);
-    let owners: Vec<(String, &str)> = attributed
-        .into_iter()
-        .map(|(path, owner)| (path.display(), owner))
+    let planned = partition(root.path(), &snapshot);
+    let owners: Vec<(String, &str)> = planned
+        .attribution()
+        .iter()
+        .map(|(path, owner)| (path.display(), owner.as_str()))
         .collect();
 
     assert_eq!(

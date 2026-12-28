@@ -559,7 +559,7 @@ impl AbnfPattern {
     ///
     /// Returns the engine's defect when the value is not the form, when it
     /// references a rule nothing defines, or when a rule of it can reference
-    /// itself without consuming input.
+    /// itself directly or indirectly.
     pub fn parse(source: impl Into<String>) -> Result<Self, GrammarDefect> {
         let source = source.into();
         let grammar = Grammar::parse(&format!("{PATTERN_RULE} = {source}"))?;

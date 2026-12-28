@@ -114,7 +114,11 @@ impl Leader {
     /// content is not text is measured like any other.
     #[must_use]
     pub fn region<'a>(&self, source: &'a [u8]) -> Vec<&'a [u8]> {
-        let mut lines = source.split(|byte| *byte == b'\n');
+        let mut lines = source.split_inclusive(|byte| *byte == b'\n').map(|line| {
+            line.strip_suffix(b"\r\n")
+                .or_else(|| line.strip_suffix(b"\n"))
+                .unwrap_or(line)
+        });
 
         if source.starts_with(SHEBANG) {
             let _interpreter = lines.next();
@@ -426,8 +430,7 @@ mod tests {
         );
 
         // Every other spelling declares nothing: no space after the colon, two
-        // spaces after the leader, leading whitespace, and a carriage return the
-        // text would otherwise carry.
+        // spaces after the leader, or leading whitespace.
         for line in [
             &b"// SPDX-License-Identifier:GPL-3.0-or-later"[..],
             &b"//  SPDX-License-Identifier: GPL-3.0-or-later"[..],
@@ -441,12 +444,10 @@ mod tests {
             );
         }
 
-        // A carriage return is inside the declared text rather than outside it,
-        // so the comparison the caller makes against a text that has none fails
-        // rather than passing on a line the surface does not admit.
+        let region = entry.region(b"// SPDX-License-Identifier: GPL-3.0-or-later\r\n");
         assert_eq!(
-            entry.declared(b"// SPDX-License-Identifier: GPL-3.0-or-later\r", field),
-            Some(&b"GPL-3.0-or-later\r"[..])
+            region,
+            [b"// SPDX-License-Identifier: GPL-3.0-or-later".as_slice()]
         );
     }
 

@@ -104,7 +104,7 @@ impl Eq for DocumentAst {}
 impl DocumentAst {
     fn read(path: &Path) -> Self {
         let directory = path.parent().and_then(Path::parent).unwrap_or(path);
-        let bytes = match crate::observation::destination::read_path(directory, path)
+        let bytes = match crate::observation::destination::read_file(directory, path)
             .and_then(std::fs::read)
         {
             Ok(bytes) => bytes,

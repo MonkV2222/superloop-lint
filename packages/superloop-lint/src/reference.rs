@@ -699,16 +699,6 @@ pub struct Section {
 }
 
 impl Section {
-    /// The declared gloss rows, which are none where no gloss is declared.
-    ///
-    /// Absent and empty are deliberately not the same declaration: an absent
-    /// gloss claims nothing, while an empty one claims the governed set is empty
-    /// and is judged like any other claim.
-    #[cfg(test)]
-    pub(super) fn gloss(&self) -> &[SectionRow] {
-        self.include.as_deref().unwrap_or_default()
-    }
-
     /// Whether the section declares a gloss at all.
     #[cfg(test)]
     pub(super) const fn glossed(&self) -> bool {
@@ -933,156 +923,11 @@ pub fn exclusions(
         .collect()
 }
 
-#[cfg(test)]
-pub fn retiring_exclusions(
-    parameters: &Parameters,
-    attribution: &BTreeMap<&BytePath, &str>,
-    owner: &str,
-) -> Vec<Exclusion> {
-    let Some(section) = parameters.sections.get(owner) else {
-        return Vec::new();
-    };
-
-    let mut excluded = Vec::new();
-
-    for (path, accounted) in attribution {
-        if *accounted != owner {
-            continue;
-        }
-
-        if let Some(name) = section.excluded_by(path) {
-            excluded.push(Exclusion {
-                path: path.display(),
-                owner: owner.to_owned(),
-                name: name.to_owned(),
-            });
-        }
-    }
-
-    excluded.sort();
-    excluded
-}
-
-/// Which sources of the declared partition this policy reads.
-///
-/// A section is offered only its own owner's share (´rule:lintcontracts:ownership´), and
-/// its rows subtract as an orderless union before anything else is asked of them
-/// (´rule:lintcontracts:ownership´). What survives is read; nothing else is
-/// opened at all. The result is ordered by path so that a census over it, and
-/// every finding the census raises, arrive in the order a reader reads the tree.
-#[must_use]
-#[cfg(test)]
-pub fn retiring_govern(
-    parameters: &Parameters,
-    attribution: &BTreeMap<&BytePath, &str>,
-) -> Vec<Governed> {
-    let mut governed = Vec::new();
-
-    for (owner, section) in &parameters.sections {
-        for (path, accounted) in attribution {
-            if *accounted != owner.as_str() || section.excluded_by(path).is_some() {
-                continue;
-            }
-
-            governed.push(Governed {
-                path: (*path).clone(),
-                owner: (*accounted).to_owned(),
-            });
-        }
-    }
-
-    governed.sort_by(|left, right| left.path.cmp(&right.path));
-    governed
-}
-
 /// Select each owner's sources through exclusion alone.
 #[must_use]
 #[cfg(test)]
 pub fn govern(parameters: &Parameters, attribution: &BTreeMap<&BytePath, &str>) -> Vec<Governed> {
     selection_plan(parameters, attribution).governed
-}
-
-/// Judge every declared gloss against the governed set it claims to partition.
-///
-/// The `include` records are absent by default; when present they must satisfy
-/// the checked partition, but they supply diagnostic gloss only — they neither
-/// admit carriers nor narrow total reach (´rule:lintcontracts:references´). So this
-/// pass reads [`govern`]'s answer rather than helping to form it, and every
-/// verdict it reaches leaves the governed set exactly as it found it.
-///
-/// The judgment is the ordinary one (´rule:lintcontracts:ownership´), taken
-/// over the governed set and nothing wider: a governed source no gloss row names
-/// breaks completeness, one that two rows name breaks disjointness, and a row
-/// reaching nothing in the governed set is idle — which is what a row naming only
-/// excluded sources, or only sources of another owner's share, comes to. A
-/// section declaring no gloss is asked nothing at all, and an empty gloss is a
-/// claim that the governed set is empty rather than the absence of a claim.
-#[must_use]
-#[cfg(test)]
-pub fn retiring_gloss(
-    parameters: &Parameters,
-    attribution: &BTreeMap<&BytePath, &str>,
-) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    let governed = govern(parameters, attribution);
-
-    for (owner, section) in &parameters.sections {
-        if !section.glossed() {
-            continue;
-        }
-
-        let mut reached: BTreeMap<&str, bool> = section
-            .gloss()
-            .iter()
-            .map(|row| (row.name.as_str(), false))
-            .collect();
-
-        for entry in &governed {
-            if entry.owner != owner.as_str() {
-                continue;
-            }
-
-            let matched: Vec<&SectionRow> = section
-                .gloss()
-                .iter()
-                .filter(|row| row.pattern.admits_path(&entry.path))
-                .collect();
-
-            for row in &matched {
-                reached.insert(row.name.as_str(), true);
-            }
-
-            match matched.as_slice() {
-                [_] => {}
-                [] => findings.push(Finding::FilePathGlossUncovered {
-                    path: entry.path.display(),
-                    owner: owner.clone(),
-                }),
-                rows => {
-                    let mut names: Vec<String> = rows.iter().map(ToString::to_string).collect();
-                    names.sort();
-
-                    findings.push(Finding::FilePathGlossMultiplyIncluded {
-                        path: entry.path.display(),
-                        owner: owner.clone(),
-                        count: rows.len(),
-                        matches: names,
-                    });
-                }
-            }
-        }
-
-        for (name, found) in reached {
-            if !found {
-                findings.push(Finding::FilePathIdleGlossRow {
-                    owner: owner.clone(),
-                    name: name.to_owned(),
-                });
-            }
-        }
-    }
-
-    findings
 }
 
 /// Judge the optional inclusion records without moving the governed set.
@@ -1166,41 +1011,51 @@ pub fn census<'a>(
             };
 
             let reader = catalogued(&entry.path);
-            if reader.is_some_and(|kind| !matches!(kind, crate::commentary::Reader::Opaque))
-                && crate::burn::regular(root, &native, errors)
-            {
-                let text = crate::burn::read(root, &native, errors)?;
-                return Some(
-                    match classify_carrier(
-                        &entry.path,
-                        &text,
-                        lexicon,
-                        &path_values(&entry.path, &text),
-                    ) {
-                        CarrierClassification::Catalogued(found) => Censused {
-                            path: &entry.path,
-                            owner: &entry.owner,
-                            citations: found
-                                .into_iter()
-                                .map(|candidate| Citation {
-                                    location: Location::new(
-                                        native.clone(),
-                                        &text,
-                                        candidate.offset(),
-                                    ),
-                                    candidate,
-                                })
-                                .collect(),
-                            uncatalogued: false,
+            if reader.is_some_and(|kind| !matches!(kind, crate::commentary::Reader::Opaque)) {
+                let text = match crate::burn::selected(
+                    true,
+                    root,
+                    &native,
+                    errors,
+                    std::fs::read_to_string,
+                ) {
+                    crate::burn::Input::Read(text) => Some(text),
+                    crate::burn::Input::Skipped => None,
+                    crate::burn::Input::Failed => return None,
+                };
+                if let Some(text) = text {
+                    return Some(
+                        match classify_carrier(
+                            &entry.path,
+                            &text,
+                            lexicon,
+                            &path_values(&entry.path, &text),
+                        ) {
+                            CarrierClassification::Catalogued(found) => Censused {
+                                path: &entry.path,
+                                owner: &entry.owner,
+                                citations: found
+                                    .into_iter()
+                                    .map(|candidate| Citation {
+                                        location: Location::new(
+                                            native.clone(),
+                                            &text,
+                                            candidate.offset(),
+                                        ),
+                                        candidate,
+                                    })
+                                    .collect(),
+                                uncatalogued: false,
+                            },
+                            CarrierClassification::Uncatalogued => Censused {
+                                path: &entry.path,
+                                owner: &entry.owner,
+                                citations: Vec::new(),
+                                uncatalogued: true,
+                            },
                         },
-                        CarrierClassification::Uncatalogued => Censused {
-                            path: &entry.path,
-                            owner: &entry.owner,
-                            citations: Vec::new(),
-                            uncatalogued: true,
-                        },
-                    },
-                );
+                    );
+                }
             }
             Some(Censused {
                 path: &entry.path,

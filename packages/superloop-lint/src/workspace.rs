@@ -39,8 +39,6 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-use crate::finding::Finding;
 use crate::label::Prefix;
 use crate::roster::{OwnerNames, derive_owner};
 
@@ -112,126 +110,12 @@ pub fn pending_packages(names: Option<&OwnerNames>) -> Vec<Package> {
         .unwrap_or_default()
 }
 
-/// Read the workspace members from the manifests under a root.
-///
-/// Members are returned ordered by crate name. An unreadable or unparsable
-/// manifest becomes a traversal diagnostic rather than an omission, so a broken
-/// manifest can never quietly shrink the owner partition. A root with no
-/// manifest at all is not a defect but a root with no workspace — a prose-only
-/// tree, which the check must still be able to read.
-#[must_use]
-#[cfg(test)]
-pub fn retiring_read_workspace(root: &Path) -> (Vec<Package>, Vec<Finding>) {
-    let mut packages = Vec::new();
-    let mut findings = Vec::new();
-
-    if !root.join("Cargo.toml").is_file() {
-        return (packages, findings);
-    }
-
-    let Some(manifest) = read_manifest(root, Path::new("."), &mut findings) else {
-        return (packages, findings);
-    };
-
-    let mut members = manifest
-        .get("workspace")
-        .and_then(|workspace| workspace.get("members"))
-        .and_then(toml::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if manifest.contains_key("package")
-        && !members.iter().any(|member| member.as_str() == Some("."))
-    {
-        members.push(toml::Value::String(".".to_owned()));
-    }
-
-    for member in members {
-        let Some(member) = member.as_str() else {
-            findings.push(Finding::TraversalFailure {
-                path: "Cargo.toml".to_owned(),
-                message: "a workspace member is not a string".to_owned(),
-            });
-            continue;
-        };
-
-        let directory = PathBuf::from(member);
-
-        let Some(member_manifest) = read_manifest(root, &directory, &mut findings) else {
-            continue;
-        };
-
-        let name = member_manifest
-            .get("package")
-            .and_then(|package| package.get("name"))
-            .and_then(toml::Value::as_str);
-
-        match name {
-            Some(name) => packages.push(Package::new(name, normalize(&directory))),
-            None => findings.push(Finding::TraversalFailure {
-                path: crate::pattern::display_path(&manifest_path(&directory)),
-                message: "the manifest declares no package name".to_owned(),
-            }),
-        }
-    }
-
-    packages.sort();
-
-    (packages, findings)
-}
-
-/// Read and parse one member manifest, reporting either failure.
-#[cfg(test)]
-fn read_manifest(
-    root: &Path,
-    directory: &Path,
-    findings: &mut Vec<Finding>,
-) -> Option<toml::Table> {
-    let relative = manifest_path(directory);
-    let text = match crate::observation::destination::read_text(root, &root.join(&relative)) {
-        Ok(text) => text,
-        Err(error) => {
-            findings.push(Finding::TraversalFailure {
-                path: crate::pattern::display_path(&relative),
-                message: error.to_string(),
-            });
-            return None;
-        }
-    };
-
-    match toml::from_str::<toml::Table>(&text) {
-        Ok(table) => Some(table),
-        Err(error) => {
-            findings.push(Finding::TraversalFailure {
-                path: crate::pattern::display_path(&relative),
-                message: error.to_string(),
-            });
-            None
-        }
-    }
-}
-
-/// The manifest path of a member directory, relative to the root.
-#[cfg(test)]
-fn manifest_path(directory: &Path) -> PathBuf {
-    normalize(directory).join("Cargo.toml")
-}
-
-/// Drop the `.` a root member writes for itself, so paths join cleanly.
-#[cfg(test)]
-fn normalize(directory: &Path) -> PathBuf {
-    if directory == Path::new(".") {
-        PathBuf::new()
-    } else {
-        directory.to_path_buf()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Package, prefix_for_crate, retiring_read_workspace};
+    use super::{Package, prefix_for_crate};
 
     /// Fictional crate names exercising the derivation rule of ADR-T-015.
     const ADR_TABLE: &[(&str, &str)] = &[
@@ -292,7 +176,9 @@ mod tests {
         )
         .expect("write");
 
-        let (packages, findings) = retiring_read_workspace(root.path());
+        let workspace = crate::plan::WorkspacePlan::compile(root.path());
+        let packages = workspace.packages();
+        let findings = workspace.findings();
 
         assert!(
             findings.is_empty(),
@@ -331,7 +217,9 @@ mod tests {
     fn reads_a_root_without_a_manifest_as_no_workspace() {
         let root = tempfile::tempdir().expect("temporary directory");
 
-        let (packages, findings) = retiring_read_workspace(root.path());
+        let workspace = crate::plan::WorkspacePlan::compile(root.path());
+        let packages = workspace.packages();
+        let findings = workspace.findings();
 
         assert!(
             packages.is_empty(),
@@ -355,7 +243,9 @@ mod tests {
         let root = tempfile::tempdir().expect("temporary directory");
         fs::write(root.path().join("Cargo.toml"), "[workspace\n").expect("write");
 
-        let (packages, findings) = retiring_read_workspace(root.path());
+        let workspace = crate::plan::WorkspacePlan::compile(root.path());
+        let packages = workspace.packages();
+        let findings = workspace.findings();
 
         assert!(
             packages.is_empty(),
@@ -378,7 +268,9 @@ mod tests {
         )
         .expect("write");
 
-        let (packages, findings) = retiring_read_workspace(root.path());
+        let workspace = crate::plan::WorkspacePlan::compile(root.path());
+        let packages = workspace.packages();
+        let findings = workspace.findings();
 
         assert!(
             packages.is_empty(),
@@ -412,7 +304,9 @@ mod tests {
         )
         .expect("write");
 
-        let (packages, findings) = retiring_read_workspace(root.path());
+        let workspace = crate::plan::WorkspacePlan::compile(root.path());
+        let packages = workspace.packages();
+        let findings = workspace.findings();
 
         assert!(
             packages.is_empty(),

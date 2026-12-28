@@ -1043,7 +1043,7 @@ fn declared_refusals(directory: &Path, files: &[&str]) -> Vec<String> {
     files
         .iter()
         .filter(|file| {
-            crate::observation::destination::read_path(directory, &directory.join(file))
+            crate::observation::destination::read_file(directory, &directory.join(file))
                 .and_then(std::fs::read)
                 .is_ok_and(|bytes| !toml_defects(&bytes).is_empty())
         })
@@ -1376,153 +1376,6 @@ pub fn selection_plan(
     }
 }
 
-/// The paths of one owner's share that its exclusion rows do not remove.
-///
-/// Every matching row is tallied rather than only the first, because the
-/// relation is a union and the per-row reach is what the row names buy. A path
-/// removed here is never offered to the gloss at all, which is why an overlap
-/// between the two lists is legal and cannot be double accounting.
-#[cfg(test)]
-fn surviving<'a, 'r>(
-    owner: &str,
-    section: &'r Section,
-    attribution: &BTreeMap<&'a BytePath, &'a str>,
-    reached: &mut BTreeMap<(ListKind, &'r str), bool>,
-) -> Vec<&'a BytePath> {
-    let mut governed = Vec::new();
-
-    for (path, accounted) in attribution {
-        if *accounted != owner {
-            continue;
-        }
-
-        let mut removed = false;
-
-        for row in &section.exclude {
-            if row.pattern.admits_path(path) {
-                reached.insert((ListKind::Exclude, row.name.as_str()), true);
-                removed = true;
-            }
-        }
-
-        if !removed {
-            governed.push(*path);
-        }
-    }
-
-    governed
-}
-
-/// Divide each owner's accounted share into excluded and governed.
-///
-/// The universe is the in-domain set and nothing wider, and within it exclusion
-/// alone computes governance (´rule:lintcontracts:verdicts´): the governed
-/// set is the owner's in-domain share minus the union of its named exclusions.
-/// Nothing has to be included for a file to be governed, so there is no totality
-/// obligation left to fail and the exclude rows that stand are the ones a reader
-/// ever wanted — each names a document whose schema another convention owns.
-///
-/// A section may still declare an inclusion list, and where it does, that list is
-/// a diagnostic gloss and is checked as one. The gloss claims to be a complete,
-/// pairwise-disjoint partition of the already computed governed set, so it is
-/// judged over that set and nothing wider: a governed path no gloss row names
-/// breaks completeness, a governed path two rows name breaks disjointness, and
-/// the two together are what equality with the governed set comes to. A gloss
-/// row reaching nothing in the governed set — because it only ever reaches paths
-/// the exclusions removed, or paths outside the domain — is idle, which is the
-/// same judgment an idle row has always earned. None of these verdicts moves a
-/// path: a false gloss fails configuration and governance is what it was.
-///
-/// The two passes stay separate because a path the exclude rows removed is never
-/// evaluated against the gloss at all, so an overlap between the two is legal and
-/// cannot be double accounting. That is what lets a named foreign-schema row
-/// overlap a broad gloss row without either being narrowed to accommodate the
-/// other: the exclusion pre-pass is order-independent and runs first, and the
-/// gloss judgment is taken over what survives.
-///
-/// Reach is measured over the owner's own share and never over the repository,
-/// which is what retires the containment question rather than answering it: a
-/// row cannot reach another owner's file, because it is never shown one.
-#[cfg(test)]
-pub fn retiring_govern<'a>(
-    parameters: &'a Parameters,
-    attribution: &BTreeMap<&'a BytePath, &'a str>,
-) -> (Vec<Governed>, Vec<Finding>) {
-    let attribution = &in_domain(attribution);
-    let mut governed = Vec::new();
-    let mut findings = Vec::new();
-
-    for (owner, section) in &parameters.sections {
-        let mut reached: BTreeMap<(ListKind, &str), bool> = BTreeMap::new();
-
-        for row in &section.exclude {
-            reached.insert((ListKind::Exclude, row.name.as_str()), false);
-        }
-
-        for row in section.gloss() {
-            reached.insert((ListKind::Include, row.name.as_str()), false);
-        }
-
-        // What the exclusion pre-pass leaves is the governed set. The gloss,
-        // where one is declared, is then held against exactly that set.
-        for path in surviving(owner, section, attribution, &mut reached) {
-            let matched: Vec<&SectionRow> = section
-                .gloss()
-                .iter()
-                .filter(|row| row.pattern.admits_path(path))
-                .collect();
-
-            for row in &matched {
-                reached.insert((ListKind::Include, row.name.as_str()), true);
-            }
-
-            let row = match (section.glossed(), matched.as_slice()) {
-                (false, _) => None,
-                (true, [row]) => Some(row.name.clone()),
-                (true, []) => {
-                    findings.push(Finding::InterchangeGlossUncovered {
-                        path: path.display(),
-                        owner: owner.clone(),
-                    });
-
-                    None
-                }
-                (true, rows) => {
-                    let mut names: Vec<String> = rows.iter().map(ToString::to_string).collect();
-                    names.sort();
-
-                    findings.push(Finding::InterchangeMultiplyIncluded {
-                        path: path.display(),
-                        owner: owner.clone(),
-                        count: rows.len(),
-                        matches: names,
-                    });
-
-                    None
-                }
-            };
-
-            governed.push(Governed {
-                path: path.clone(),
-                owner: owner.clone(),
-                row,
-            });
-        }
-
-        for ((kind, name), found) in reached {
-            if !found {
-                findings.push(Finding::InterchangeIdleRow {
-                    owner: owner.clone(),
-                    list: kind.as_str(),
-                    name: name.to_owned(),
-                });
-            }
-        }
-    }
-
-    (governed, findings)
-}
-
 /// Divide each owner's in-domain share through diagnostic-gloss selection.
 #[cfg(test)]
 pub fn govern(
@@ -1589,10 +1442,9 @@ fn envelopes(
             continue;
         };
 
-        if !crate::burn::regular(root, &full, errors) {
-            continue;
-        }
-        let Some(bytes) = crate::burn::read_bytes(root, &full, errors) else {
+        let crate::burn::Input::Read(bytes) =
+            crate::burn::selected(true, root, &full, errors, std::fs::read)
+        else {
             continue;
         };
 
@@ -1666,38 +1518,6 @@ pub fn exclusions(
         .into_iter()
         .filter(|excluded| excluded.owner == owner)
         .collect()
-}
-
-#[cfg(test)]
-pub fn retiring_exclusions<'a>(
-    parameters: &Parameters,
-    attribution: &BTreeMap<&'a BytePath, &'a str>,
-    owner: &str,
-) -> Vec<Exclusion> {
-    let attribution = &in_domain(attribution);
-    let mut named = Vec::new();
-
-    let Some(section) = parameters.sections.get(owner) else {
-        return named;
-    };
-
-    for (path, accounted) in attribution {
-        if *accounted != owner {
-            continue;
-        }
-
-        for row in &section.exclude {
-            if row.pattern.admits_path(path) {
-                named.push(Exclusion {
-                    path: path.display(),
-                    owner: owner.to_owned(),
-                    name: row.name.clone(),
-                });
-            }
-        }
-    }
-
-    named
 }
 
 #[cfg(test)]

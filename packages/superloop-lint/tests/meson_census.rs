@@ -169,6 +169,21 @@ fn the_graph_census_accepts_an_equal_declaration() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("census JSON");
     assert_eq!(report["tracked"], 6);
     assert_eq!(report["clean"], true);
+    #[cfg(target_os = "linux")]
+    {
+        let streamed = Command::new("bash")
+            .args(["-c", r#"exec "$1" census --root "$2" --declared <(cat "$3") --excluded "$4" --pattern "^never$""#, "census"])
+            .arg(env!("CARGO_BIN_EXE_superloop-lint"))
+            .arg(fixture.root.path())
+            .arg(&fixture.declared)
+            .arg(&fixture.excluded)
+            .output()
+            .expect("stream the declared list");
+        assert!(streamed.status.success(), "{streamed:?}");
+        let streamed_report: serde_json::Value =
+            serde_json::from_slice(&streamed.stdout).expect("stream report");
+        assert_eq!(streamed_report["tracked"], report["tracked"]);
+    }
 }
 
 /// A tracked path omitted from Meson's lists is a missing graph path.

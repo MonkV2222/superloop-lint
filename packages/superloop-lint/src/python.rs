@@ -195,11 +195,111 @@ pub fn is_test_path(path: &Path) -> bool {
             .any(|directory| path.starts_with(directory))
 }
 
+const OVERRIDE: &str = "SUPERLOOP_LINT_PYTHON";
+
+struct Interpreter {
+    executable: std::ffi::OsString,
+    runtime: crate::output_policy::PythonRuntime,
+}
+
+fn interpreter() -> Result<&'static Interpreter, String> {
+    static READER: std::sync::OnceLock<Result<Interpreter, String>> = std::sync::OnceLock::new();
+    READER
+        .get_or_init(|| select_reader(std::env::var_os(OVERRIDE)))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn select_reader(explicit: Option<std::ffi::OsString>) -> Result<Interpreter, String> {
+    let automatic = explicit.is_none();
+    let first = explicit.unwrap_or_else(|| "python3".into());
+    if first.is_empty() {
+        return Err(format!(
+            "{OVERRIDE} is empty. Set it to one executable or unset it"
+        ));
+    }
+    match probe(&first, automatic) {
+        Ok(reader) => Ok(reader),
+        Err(ProbeFailure::Unavailable(first_error)) if automatic => {
+            probe(std::ffi::OsStr::new("python"), false)
+                .map_err(|other| format!("{first_error}. {}", other.message()))
+        }
+        Err(error) => Err(error.message()),
+    }
+}
+
+enum ProbeFailure {
+    Unavailable(String),
+    Refused(String),
+}
+
+impl ProbeFailure {
+    fn message(self) -> String {
+        match self {
+            Self::Unavailable(message) | Self::Refused(message) => message,
+        }
+    }
+}
+
+/// A probe reply identifies the interpreter even when it lacks a capability.
+fn probe(command: &std::ffi::OsStr, automatic: bool) -> Result<Interpreter, ProbeFailure> {
+    use crate::observation::{WorkCounter as Counter, add_work};
+    add_work(Counter::ReaderProbes, 1);
+    add_work(Counter::ReaderLaunchAttempts, 1);
+    let name = command.to_string_lossy();
+    let output = Command::new(command)
+        .args(["-I", "-c", CAPABILITY_PROBE])
+        .output()
+        .map_err(|error| ProbeFailure::Unavailable(format!("{name} cannot start: {error}")))?;
+    add_work(Counter::ReaderLaunches, 1);
+    decode_probe(command, &output, automatic && cfg!(windows))
+}
+
+fn decode_probe(
+    command: &std::ffi::OsStr,
+    output: &std::process::Output,
+    automatic_windows: bool,
+) -> Result<Interpreter, ProbeFailure> {
+    let name = command.to_string_lossy();
+    let reply = serde_json::from_slice::<Capabilities>(&output.stdout);
+    if automatic_windows && reply.is_err() {
+        return Err(ProbeFailure::Unavailable(format!(
+            "{name} gave no capability response ({})",
+            output.status
+        )));
+    }
+    let refused = ProbeFailure::Refused;
+    if !output.status.success() {
+        return Err(refused(format!(
+            "{name} capability probe failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let capability = reply.map_err(|error| {
+        refused(format!(
+            "{name} capability probe answered outside its protocol: {error}"
+        ))
+    })?;
+    if !capability.ok {
+        return Err(refused(format!(
+            "{name} runtime {} {} lacks isolated mode, string AST constants or source end positions",
+            capability.runtime.implementation, capability.runtime.version
+        )));
+    }
+
+    Ok(Interpreter {
+        executable: command.to_owned(),
+        runtime: capability.runtime,
+    })
+}
+
 fn run_reader(source: &str, repair: bool) -> Result<Scan, String> {
     use crate::observation::{WorkCounter as Counter, add_work};
+    let selected = interpreter()
+        .map_err(|error| format!("{error}. Set {OVERRIDE} to a working Python executable"))?;
     let _stage = crate::observation_span!("reader.python").entered();
     add_work(Counter::ReaderLaunchAttempts, 1);
-    let mut child = Command::new("python3")
+    let mut child = Command::new(&selected.executable)
         .args([
             "-I",
             "-c",
@@ -210,7 +310,12 @@ fn run_reader(source: &str, repair: bool) -> Result<Scan, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("python-docstrings: cannot start python3: {error}"))?;
+        .map_err(|error| {
+            format!(
+                "python-docstrings: cannot start {}: {error}",
+                selected.executable.to_string_lossy()
+            )
+        })?;
     add_work(Counter::ReaderLaunches, 1);
     let written = child
         .stdin
@@ -285,7 +390,7 @@ pub fn check_reader_readiness(
         return Ok(());
     };
     let path = crate::pattern::display_path(first.path());
-    let remedy = "Use a python3 on PATH that accepts this syntax and supports isolated mode, string AST constants and source end positions.";
+    let remedy = "Set SUPERLOOP_LINT_PYTHON to one executable that supports isolated mode, string AST constants, source end positions and the selected syntax.";
     let stage = crate::observation_span!("reader.probe").entered();
     let result = readiness_work(plan, sources, &path, remedy);
     if result.is_err() {
@@ -301,30 +406,10 @@ fn readiness_work(
     remedy: &str,
 ) -> Result<(), String> {
     use crate::observation::{WorkCounter as Counter, add_work};
-    add_work(Counter::ReaderProbes, 1);
-    add_work(Counter::ReaderLaunchAttempts, 1);
-    let output = Command::new("python3")
-        .args(["-I", "-c", CAPABILITY_PROBE])
-        .output()
-        .map_err(|error| format!("python3 cannot start for {path}: {error}. Put a working python3 on PATH and retry. The label graph reads selected tests even without the test profile."))?;
-    add_work(Counter::ReaderLaunches, 1);
-    if !output.status.success() {
-        return Err(format!(
-            "python3 capability probe failed for {path}: {}; {remedy}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let capability: Capabilities = serde_json::from_slice(&output.stdout).map_err(|error| {
-        format!(
-            "python3 capability probe answered outside its protocol for {path}: {error}; {remedy}"
-        )
-    })?;
-    if !capability.ok {
-        return Err(format!(
-            "python3 runtime {} {} lacks isolated mode, string AST constants or source end positions for {path}; {remedy}",
-            capability.runtime.implementation, capability.runtime.version
-        ));
-    }
+    let selected = interpreter().map_err(|error| format!("{path}: {error}. {remedy}"))?;
+
+    crate::output_policy::observe_python_runtime(selected.runtime.clone())?;
+    let command = selected.executable.to_string_lossy();
     for source in sources {
         add_work(Counter::ReadAttempts, 1);
         add_work(Counter::ReadOriginalAttempts, 1);
@@ -341,10 +426,10 @@ fn readiness_work(
         add_work(Counter::ReadOriginalBytes, bytes);
         run_reader(&text, false).map_err(|error| {
             format!(
-                "python3 reader failed for {} (runtime {} {}): {error}; {remedy}",
+                "{command} reader failed for {} (runtime {} {}): {error}; {remedy}",
                 crate::pattern::display_path(source.path()),
-                capability.runtime.implementation,
-                capability.runtime.version
+                selected.runtime.implementation,
+                selected.runtime.version
             )
         })?;
     }
@@ -384,7 +469,6 @@ fn repair_source_with_candidate_scan(
     candidate_scan: impl FnOnce(&str) -> Result<Scan, String>,
 ) -> Result<(String, Vec<RepairStatus>), String> {
     let before = scan_for_repair(source)?;
-    let ending = uniform_line_ending(source);
     let mut edits = Vec::new();
     let mut statuses = Vec::new();
     for (offset, name, wanted, colliding) in targets {
@@ -413,13 +497,7 @@ fn repair_source_with_candidate_scan(
             )));
             continue;
         }
-        let Some(ending) = ending else {
-            statuses.push(RepairStatus::Refused(format!(
-                "mixed line endings prevent a lossless Python docstring edit; put {wanted} alone on the final nonblank docstring line manually"
-            )));
-            continue;
-        };
-        match plan_repair(source, test, wanted, ending) {
+        match plan_repair(source, test, wanted) {
             Ok((status, edit)) => {
                 statuses.push(status);
                 edits.push(edit);
@@ -610,39 +688,13 @@ fn verify_edited_docstring(
     }
 }
 
-fn uniform_line_ending(source: &str) -> Option<&'static str> {
-    let bytes = source.as_bytes();
-    let mut ending = None;
-    let mut index = 0;
-    while index < bytes.len() {
-        let found = match bytes[index] {
-            b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
-                index += 1;
-                Some("\r\n")
-            }
-            b'\r' => Some("\r"),
-            b'\n' => Some("\n"),
-            _ => None,
-        };
-        if let Some(found) = found {
-            if ending.is_some_and(|prior| prior != found) {
-                return None;
-            }
-            ending = Some(found);
-        }
-        index += 1;
-    }
-    Some(ending.unwrap_or("\n"))
-}
-
 fn plan_repair(
     source: &str,
     test: &Test,
     wanted: &str,
-    ending: &str,
 ) -> Result<(RepairStatus, ByteEdit), String> {
     let Some(doc) = &test.doc else {
-        return plan_missing_doc(test, wanted, ending);
+        return plan_missing_doc(test, wanted);
     };
     if !doc.single_literal {
         return Err("its docstring uses concatenated or nonliteral source".to_owned());
@@ -657,7 +709,7 @@ fn plan_repair(
     } else {
         return Err("its docstring has a prefix or unsupported quote shape".to_owned());
     };
-    if raw.len() < 2 * delimiter.len() || !raw.contains(ending) {
+    if raw.len() < 2 * delimiter.len() || !raw.contains('\n') {
         return Err("its one-line docstring needs a manual multiline rewrite".to_owned());
     }
     let interior = &raw[delimiter.len()..raw.len() - delimiter.len()];
@@ -677,7 +729,7 @@ fn plan_repair(
     let mut insert_at = close_line_start;
     let mut prior_start = close_line_start;
     while prior_start > doc.literal_start {
-        let previous = &source[..prior_start.saturating_sub(ending.len())];
+        let previous = &source[..prior_start.saturating_sub(1)];
         let start = previous.rfind(['\r', '\n']).map_or(0, |at| at + 1);
         let line = &source[start..prior_start];
         if line.trim().is_empty() {
@@ -687,7 +739,7 @@ fn plan_repair(
             break;
         }
     }
-    let previous = &source[..insert_at.saturating_sub(ending.len())];
+    let previous = &source[..insert_at.saturating_sub(1)];
     let content_start = previous.rfind(['\r', '\n']).map_or(0, |at| at + 1);
     let content_line = source[content_start..insert_at].trim();
     let final_line = doc.lines.last().map(String::as_str).unwrap_or_default();
@@ -700,7 +752,7 @@ fn plan_repair(
                 "the wrong test label is not safely isolated on a physical line".to_owned(),
             );
         }
-        let line_end = insert_at.saturating_sub(ending.len());
+        let line_end = insert_at.saturating_sub(1);
         let indent_len = source[content_start..line_end].len()
             - source[content_start..line_end].trim_start().len();
         return Ok((
@@ -718,23 +770,19 @@ fn plan_repair(
     let separator = if doc.lines.is_empty() || crate::profile::line_holds_claim(final_line) {
         String::new()
     } else {
-        ending.to_owned()
+        "\n".to_owned()
     };
     Ok((
         RepairStatus::Inserted,
         ByteEdit {
             start: insert_at,
             end: insert_at,
-            replacement: format!("{separator}{close_prefix}{wanted}{ending}"),
+            replacement: format!("{separator}{close_prefix}{wanted}\n"),
         },
     ))
 }
 
-fn plan_missing_doc(
-    test: &Test,
-    wanted: &str,
-    ending: &str,
-) -> Result<(RepairStatus, ByteEdit), String> {
+fn plan_missing_doc(test: &Test, wanted: &str) -> Result<(RepairStatus, ByteEdit), String> {
     if test.body_line == test.line {
         return Err("its one-line suite has no separate first-statement line".to_owned());
     }
@@ -746,7 +794,7 @@ fn plan_missing_doc(
         ByteEdit {
             start: test.body_start,
             end: test.body_start,
-            replacement: format!("{}\"\"\"{wanted}\"\"\"{ending}", test.indent),
+            replacement: format!("{}\"\"\"{wanted}\"\"\"\n", test.indent),
         },
     ))
 }
@@ -799,6 +847,42 @@ mod tests {
             selector: "check",
             stages: &[],
         };
+        #[cfg(any(unix, windows))]
+        {
+            use super::{ProbeFailure, decode_probe};
+            #[cfg(unix)]
+            use std::os::unix::process::ExitStatusExt;
+            #[cfg(windows)]
+            use std::os::windows::process::ExitStatusExt;
+            use std::process::{ExitStatus, Output};
+
+            let name = std::ffi::OsStr::new("python3");
+            for code in [9009, 49] {
+                let placeholder = Output {
+                    status: ExitStatus::from_raw(code),
+                    stdout: Vec::new(),
+                    stderr: vec![0xfc, 0xff],
+                };
+                assert!(matches!(
+                    decode_probe(name, &placeholder, true),
+                    Err(ProbeFailure::Unavailable(_))
+                ));
+                assert!(matches!(
+                    decode_probe(name, &placeholder, false),
+                    Err(ProbeFailure::Refused(_))
+                ));
+            }
+            let old = Output {
+                status: ExitStatus::from_raw(0),
+                stdout: br#"{"ok":false,"runtime":{"implementation":"cpython","version":"3.6"}}"#
+                    .to_vec(),
+                stderr: Vec::new(),
+            };
+            assert!(
+                matches!(decode_probe(name, &old, true), Err(ProbeFailure::Refused(message)) if message.contains("python3 runtime cpython 3.6"))
+            );
+        }
+
         let captured = record_operation(&PROFILE, Entry::LibraryRoot, |_| {
             let good = super::scan_without_syntax_error("def test_ok():\n    pass\n", false);
             let bad = super::scan_without_syntax_error("def (", false);
@@ -871,7 +955,7 @@ mod tests {
         for (source, marker, old, replacement, expected) in cases {
             let scan = scan_for_repair(source).expect("source scan");
             let test = &scan.tests[0];
-            let result = plan_repair(source, test, wanted, "\n");
+            let result = plan_repair(source, test, wanted);
             if expected == "refused" {
                 assert!(result.is_err_and(|reason| reason.contains("earlier test label")));
                 continue;
@@ -903,41 +987,29 @@ mod tests {
         let correct =
             "def test_correct():\n    \"\"\"´test:integration:test-correct´\"\"\"\n    pass\n";
         let missing_lf = "def test_missing():\n    pass\n";
-        let missing_crlf = "def test_missing():\r\n    pass\r\n";
         let correct_target = (
             0,
             "test_correct".to_owned(),
             "´test:integration:test-correct´".to_owned(),
             false,
         );
-        for (source, colliding, reason) in [
-            (
-                format!("{correct}{missing_crlf}"),
-                false,
-                "mixed line endings",
-            ),
-            (
-                format!("{correct}{missing_lf}"),
-                true,
-                "collides in this owner",
-            ),
-        ] {
-            let missing_target = (
-                source.find("def test_missing").expect("second test"),
-                "test_missing".to_owned(),
-                "´test:integration:test-missing´".to_owned(),
-                colliding,
-            );
-            let (rewritten, statuses) =
-                repair_source(&source, &[correct_target.clone(), missing_target])
-                    .expect("local refusal");
-            assert_eq!(rewritten, source);
-            assert!(matches!(statuses[0], RepairStatus::Kept));
-            assert!(matches!(
-                &statuses[1],
-                RepairStatus::Refused(detail) if detail.contains(reason)
-            ));
-        }
+        let source = format!("{correct}{missing_lf}");
+        let colliding = true;
+        let reason = "collides in this owner";
+        let missing_target = (
+            source.find("def test_missing").expect("second test"),
+            "test_missing".to_owned(),
+            "´test:integration:test-missing´".to_owned(),
+            colliding,
+        );
+        let (rewritten, statuses) =
+            repair_source(&source, &[correct_target, missing_target]).expect("local refusal");
+        assert_eq!(rewritten, source);
+        assert!(matches!(statuses[0], RepairStatus::Kept));
+        assert!(matches!(
+            &statuses[1],
+            RepairStatus::Refused(detail) if detail.contains(reason)
+        ));
     }
 
     /// Candidate rejection refuses only tentative edits and preserves

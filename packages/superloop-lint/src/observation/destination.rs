@@ -86,17 +86,114 @@ pub(crate) fn read_path(root: &Path, path: &Path) -> io::Result<std::path::PathB
     )))
 }
 
+/// Check the resolved target before opening it. A stable checkout lets us
+/// inspect a named pipe without waiting for a writer.
+pub(crate) fn regular_file(path: &Path) -> io::Result<&Path> {
+    let kind = path.metadata()?.file_type();
+    if kind.is_file() {
+        return Ok(path);
+    }
+
+    let actual = if kind.is_dir() {
+        "a directory"
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            if kind.is_fifo() {
+                "a named pipe"
+            } else if kind.is_socket() {
+                "a socket"
+            } else {
+                "a device"
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            "a special file"
+        }
+    };
+    Err(io::Error::other(format!(
+        "found {actual}. Choose a regular file or remove the path from the selection"
+    )))
+}
+
+pub(crate) fn read_file(root: &Path, path: &Path) -> io::Result<std::path::PathBuf> {
+    let resolved = read_path(root, path)?;
+    regular_file(&resolved)?;
+
+    Ok(resolved)
+}
+
 pub(crate) fn read_text(root: &Path, path: &Path) -> io::Result<String> {
-    std::fs::read_to_string(read_path(root, path)?)
+    std::fs::read_to_string(read_file(root, path)?)
+}
+
+/// Keep complete, unchanged lines at both edges verbatim. Compare the
+/// newline too, so adding a final newline still counts as a change.
+#[must_use]
+pub fn render(original: &str, proposed: &str) -> String {
+    let before = crate::fmt::lf_view(original);
+    if before == proposed {
+        return original.to_owned();
+    }
+    let mut old = original.split_inclusive('\n');
+    let mut new = proposed.split_inclusive('\n');
+    let mut prefix = 0;
+    let mut suffix = 0;
+    let same = |line: &str, next: &str| {
+        line == next
+            || line
+                .strip_suffix("\r\n")
+                .is_some_and(|body| Some(body) == next.strip_suffix('\n'))
+    };
+    let mut middle = proposed;
+    while let (Some(line), Some(next)) = (old.clone().next(), new.clone().next()) {
+        if !same(line, next) {
+            break;
+        }
+        prefix += line.len();
+        middle = &middle[next.len()..];
+        let _ = old.next();
+        let _ = new.next();
+    }
+    for (line, next) in old.rev().zip(new.rev()) {
+        if !same(line, next) {
+            break;
+        }
+        suffix += line.len();
+        middle = &middle[..middle.len() - next.len()];
+    }
+    let ending = if original
+        .split_once('\n')
+        .is_some_and(|(first, _)| first.ends_with('\r'))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+
+    format!(
+        "{}{}{}",
+        &original[..prefix],
+        middle.replace('\n', ending),
+        &original[original.len() - suffix..]
+    )
 }
 
 pub(crate) fn write_project(
     root: &Path,
     path: &Path,
-    contents: impl AsRef<[u8]>,
+    original: &str,
+    proposed: &str,
 ) -> io::Result<()> {
     project_path(root, path)?;
-    write(path, contents)
+    let rendered = render(original, proposed);
+    if rendered == original {
+        return Ok(());
+    }
+
+    write(path, rendered)
 }
 
 /// A missing referent does not make an existing link a bootstrap destination.

@@ -5,7 +5,7 @@
 //! Rust source, in that source's module documentation.
 //!
 //! The index projects test identity, statement or citation, and optional authored area, so it is
-//! written by the fix mode and compared byte for byte by the check. A hand-edit
+//! written by the fix mode and compared after CRLF conversion. A hand-edit
 //! inside it is indistinguishable from staleness and is treated as staleness:
 //! the check reports it and the fix overwrites it, which is the ordinary
 //! consequence of a generated region being derivative output.
@@ -61,7 +61,7 @@
 //! | [`reports_an_index_with_only_a_row_count_difference`] | projection | cites (´claim:projection:an-index-that-is-not-what-the-labels-give-is-stale´) |
 //! | [`reports_the_first_line_before_a_row_count_difference`] | projection | cites (´claim:projection:an-index-that-is-not-what-the-labels-give-is-stale´) |
 //! | [`reports_a_changed_region_line_below_module_prose_with_equal_counts`] | projection | cites (´claim:projection:an-index-that-is-not-what-the-labels-give-is-stale´) |
-//! | [`reports_a_crlf_index_with_the_carriage_return_preserved`] | projection | cites (´claim:projection:an-index-that-is-not-what-the-labels-give-is-stale´) |
+//! | [`repairs_a_crlf_index_only_when_content_changes`] | projection | cites (´claim:projection:an-index-that-is-not-what-the-labels-give-is-stale´) |
 //! | [`reports_a_hand_edit_inside_the_index_region`] | projection | cites (´claim:projection:a-hand-edited-projection-is-stale-and-is-regenerated´) |
 //! | [`rewrites_a_stale_index_to_what_the_labels_say`] | projection | Rewriting puts back exactly what the labels give and nothing of what was there: the rows the tests derive appear, and a row naming a test that does not exist does not survive. |
 //! | [`writes_an_index_below_existing_module_documentation`] | projection | Bootstrapping an index into a documented module puts it below the documentation already there, separated from it, so the prose an author wrote about the module keeps its place at the top. |
@@ -196,7 +196,7 @@ pub struct CommittedIndex {
 /// check reports and the fix repairs.
 #[must_use]
 pub fn committed_index(text: &str) -> Option<CommittedIndex> {
-    let lines: Vec<&str> = text.split('\n').collect();
+    let lines: Vec<&str> = text.lines().collect();
 
     let header = lines
         .iter()
@@ -350,7 +350,7 @@ pub fn verify_indexes(
         analysis.indexed += 1;
 
         let wanted = region(&sources, &committed.indent);
-        let line_refs: Vec<&str> = text.split('\n').collect();
+        let line_refs: Vec<&str> = text.lines().collect();
         let misplaced = misplaced_before_license(&line_refs, &committed);
 
         if committed.lines != wanted || misplaced {
@@ -413,9 +413,10 @@ fn line_location(path: &Path, text: &str, line: usize) -> Location {
 /// corpus leaves the working tree exactly as it found it.
 #[must_use]
 pub fn write_index(text: &str, assets: &[&CoveredAsset]) -> Option<String> {
+    let text = crate::fmt::lf_view(text);
     let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
 
-    if let Some(committed) = committed_index(text) {
+    if let Some(committed) = committed_index(&text) {
         let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
 
         if misplaced_before_license(&line_refs, &committed) {
@@ -436,7 +437,7 @@ pub fn write_index(text: &str, assets: &[&CoveredAsset]) -> Option<String> {
             let mut written = region(assets, &committed.indent);
             written.push(String::new());
 
-            let _inserted: Vec<String> = lines.splice(at..at, written).collect();
+            drop(lines.splice(at..at, written));
 
             return Some(lines.join("\n"));
         }
@@ -448,7 +449,7 @@ pub fn write_index(text: &str, assets: &[&CoveredAsset]) -> Option<String> {
         }
 
         let range = committed.first_line..committed.past_last_line;
-        let _replaced: Vec<String> = lines.splice(range, wanted).collect();
+        drop(lines.splice(range, wanted));
 
         return Some(lines.join("\n"));
     }
@@ -464,7 +465,7 @@ pub fn write_index(text: &str, assets: &[&CoveredAsset]) -> Option<String> {
     }
 
     let (at, written) = bootstrap(&lines, assets);
-    let _inserted: Vec<String> = lines.splice(at..at, written).collect();
+    drop(lines.splice(at..at, written));
 
     Some(lines.join("\n"))
 }
@@ -918,17 +919,25 @@ mod tests {
         assert!(exact_findings.is_empty(), "module prose alone is not stale");
     }
 
-    /// A carriage return remains visible when trimming trailing whitespace
-    /// would hide the only difference from the regenerated index.
+    /// Changing only line endings leaves a current index alone. A stale index
+    /// takes the first line ending and preserves the surrounding source.
     ///
     /// (´claim:projection:an-index-that-is-not-what-the-labels-give-is-stale´)
-    /// ´test:unit:reports-a-crlf-index-with-the-carriage-return-preserved´
+    /// ´test:unit:repairs-a-crlf-index-only-when-content-changes´
     #[test]
-    fn reports_a_crlf_index_with_the_carriage_return_preserved() {
+    fn repairs_a_crlf_index_only_when_content_changes() {
         let current = rendered(&minting()).join("\n");
         let text = format!("{current}\n\n{}", minting()).replace('\n', "\r\n");
-        let (_, findings) = verify(&text);
-        assert_line_difference(&findings, 0, "//! # Test index\r", "//! # Test index", None);
+        let assets = assets_of(&minting());
+        let refs: Vec<_> = assets.iter().collect();
+        assert_eq!(verify(&text).0.stale, 0);
+        assert!(write_index(&text, &refs).is_none());
+        let stale = text.replacen("resonance", "decay", 1);
+        assert_eq!(verify(&stale).0.stale, 1);
+        let fixed = write_index(&stale, &refs).expect("repair the index");
+        let fixed = crate::observation::destination::render(&stale, &fixed);
+        assert_eq!(fixed, text);
+        assert!(write_index(&fixed, &refs).is_none());
     }
 
     /// Editing a cell by hand inside the index region is staleness by another

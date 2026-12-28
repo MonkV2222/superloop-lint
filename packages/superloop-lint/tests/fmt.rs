@@ -521,12 +521,14 @@ fn permissions_cannot_deny_access(path: &Path, reason: &str) -> bool {
 fn check_reports_an_unformatted_file_without_writing_it() {
     let root = tempfile::tempdir().expect("temporary directory");
     let path = root.path().join("unformatted.md");
-    let before = "A paragraph that is\nhard wrapped.\n";
+    let file = "./unformatted.md";
+    let before = "# Heading\r\n\r\nA paragraph that is\r\nhard wrapped.\r\n";
     fs::write(&path, before).expect("write fixture");
 
     let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
         .args(["fmt", "--check"])
-        .arg(&path)
+        .current_dir(root.path())
+        .arg(".")
         .output()
         .expect("run formatter check");
 
@@ -538,14 +540,47 @@ fn check_reports_an_unformatted_file_without_writing_it() {
     assert_eq!(report["check"], true);
     assert_eq!(report["files_scanned"], 1);
     assert_eq!(report["files_changed"], 1);
-    assert_eq!(
-        report["changed"][0]["path"],
-        path.to_string_lossy().as_ref()
-    );
+    assert_eq!(report["changed"][0]["path"], file);
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains(path.to_string_lossy().as_ref()),
+        String::from_utf8_lossy(&output.stderr).contains(file),
         "the per-file diagnostic lists the path"
     );
+    let changed = &report["changed"][0];
+    assert_eq!(changed["line"], 3);
+    assert_eq!(changed["repair"]["kind"], "command");
+    assert_eq!(
+        changed["repair"]["argv"],
+        serde_json::json!(["superloop-lint", "fmt", "--", file])
+    );
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("line 3") && message.contains("superloop-lint fmt"),
+        "{message}"
+    );
+    let formatted = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+        .args(["fmt", "--"])
+        .arg(&path)
+        .output()
+        .expect("apply repair");
+    assert!(formatted.status.success(), "{formatted:?}");
+    let report: serde_json::Value =
+        serde_json::from_slice(&formatted.stdout).expect("write answer");
+    assert!(report["changed"][0].get("repair").is_none());
+    let clean = "# Heading\r\n\r\nA paragraph that is hard wrapped.\r\n";
+    assert_eq!(fs::read_to_string(&path).expect("read repair"), clean);
+    for preserved in [clean.to_owned(), clean.replacen("\r\n", "\n", 1)] {
+        fs::write(&path, &preserved).expect("write unchanged document");
+        let next = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .args(["fmt", "--check"])
+            .arg(&path)
+            .output()
+            .expect("check again");
+        assert!(next.status.success(), "{next:?}");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read unchanged document"),
+            preserved
+        );
+    }
 }
 
 /// Formatter check mode records a guard rejection for one file and still reports

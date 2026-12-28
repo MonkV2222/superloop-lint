@@ -4116,7 +4116,7 @@ fn imported_rows(
             continue;
         }
         let loaded = (|| {
-            let path = crate::observation::destination::read_path(root, &root.join(path))
+            let path = crate::observation::destination::read_file(root, &root.join(path))
                 .map_err(|error| format!("unreadable registry: {error}"))?;
             let text = std::fs::read_to_string(path)
                 .map_err(|error| format!("unreadable registry: {error}"))?;
@@ -5351,7 +5351,7 @@ fn unpublished_rows(
             "path must stay under the repository root".to_owned(),
         ));
     }
-    let resolved = crate::observation::destination::read_path(root, &root.join(path))
+    let resolved = crate::observation::destination::read_file(root, &root.join(path))
         .map_err(|error| RegisterDefect::Path(error.to_string()))?;
     let text = std::fs::read_to_string(resolved)
         .map_err(|error| RegisterDefect::Content(error.to_string()))?;

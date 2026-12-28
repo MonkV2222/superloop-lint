@@ -12,7 +12,13 @@ pub fn run_check(
     debug: bool,
     command_started: Instant,
 ) -> ExitCode {
-    let report = check_with_plan(plan);
+    // A worker panic propagates through the scoped join. The panic hook
+    // has reported it and there is no completed verdict to publish.
+    let Ok(report) =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_with_plan(plan)))
+    else {
+        return crate::output::ExitClass::Failure.exit_code();
+    };
     let elapsed_micros = command_started.elapsed().as_micros();
     let clean = report.clean;
 

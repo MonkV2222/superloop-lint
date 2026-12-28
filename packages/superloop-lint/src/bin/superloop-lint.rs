@@ -218,7 +218,7 @@ enum Command {
     },
     /// Check every carrier source and report every finding.
     #[command(
-        long_about = "Run in the directory containing .linter or pass --root DIR. Redirect JSON stdout to a file outside the checkout. Setup requires owners.toml, environments.toml, policies.toml, lists.toml and shape.toml in .linter plus active policy documents. Selected Python tests require python3 on PATH with isolated mode, string AST constants, source end positions and compatible syntax. See First check in the package README."
+        long_about = "Run in the directory containing .linter or pass --root DIR. Redirect JSON stdout to a file outside the checkout. Setup requires owners.toml, environments.toml, policies.toml, lists.toml and shape.toml in .linter plus active policy documents. Selected Python tests use SUPERLOOP_LINT_PYTHON or try python3 then python on PATH with isolated mode, string AST constants, source end positions and compatible syntax. See First check in the package README."
     )]
     Check {
         /// Repository root whose carrier is checked.
@@ -342,7 +342,7 @@ enum Command {
     },
     /// Sweep an inventory profile's labels at every standard place.
     #[command(
-        long_about = "Sweep an inventory profile's labels at every standard place. The Python test sweep requires python3 on PATH and repairs only safe Python docstring shapes. Preview by default. Stage your changes before --write. See sec:indexlinter:python-test-reading in packages/superloop-lint/README.md."
+        long_about = "Sweep an inventory profile's labels at every standard place. The Python test sweep uses SUPERLOOP_LINT_PYTHON or tries python3 then python on PATH and repairs only safe Python docstring shapes. Preview by default. Stage your changes before --write. See sec:indexlinter:python-test-reading in packages/superloop-lint/README.md."
     )]
     Fix {
         /// Repository root whose assets are swept.

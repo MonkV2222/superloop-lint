@@ -9,7 +9,7 @@
 //! |------|------|-------|
 //! | [`two_policies_on_one_empty_owner_make_one_advisory`] |  | An owner with no files gets one advisory naming each of its policies once, however many families are active; an owner with files gets none. |
 //! | [`unused_capacity_location_selects_exact_row`] | report | Capacity points at the exact owner and subject row even when hand spacing differs. |
-//! | [`prepared_test_facts_track_current_bytes`] | application | A compiled plan supplies source demand; unchanged bytes reuse one Rust parse and changed bytes replace it. A compiled plan supplies source demand; unchanged bytes reuse one Rust parse, changed bytes replace it, and failed reads remain visible. |
+//! | [`prepared_test_facts_track_current_bytes`] | application | Serial and parallel reads agree on test order, failures and macro counts across 34 Rust files with 600 nested parentheses each. Unchanged bytes reuse one Rust parse and changed bytes replace it. |
 //! | [`foreign_selection_failure_blocks_label_comparison`] |  | The definition owner depends on the completeness of foreign consumers. |
 //! | [`notice_read_survives_a_later_success`] |  | The graph retains the failure when the notice pass alone loses its source. |
 //! | [`declared_package_owners_select_profiles_and_cited_pairs`] | report | Declared package owners satisfy imported dependencies and select profile censuses, even when their names differ from the workspace crate names. A file-list partition attributes the member through its manifest; both fix profiles leave its bytes untouched while inactive and report its declared owner when an active sweep refuses a block documentation comment. |
@@ -21,7 +21,7 @@
 
 mod assemble;
 mod burn;
-mod check;
+pub mod check;
 mod fix;
 mod inspect;
 mod project;
@@ -1296,20 +1296,6 @@ fn verify_migrations(
     (taken, findings)
 }
 
-#[cfg(test)]
-pub fn adopted(packages: &[Package], plan: &ExecutionPlan) -> crate::adoption::Adoption {
-    let declared = plan.snapshot();
-    let names = declared.declared_owner_names();
-    crate::adoption::index_adoption(
-        packages,
-        names.as_ref(),
-        plan.publications().assemblies(),
-        declared.kind_registry(),
-        declared.root_owner(),
-    )
-    .with_declared_owners(declared.owners(), Some(declared.root_owner()))
-}
-
 const SPDX_POLICY: &str = "spdx.headers-conform";
 const INTERCHANGE_POLICY: &str = "interchange.envelope-conform";
 const NAMES_POLICY: &str = "paths.names-well-formed";
@@ -1612,8 +1598,8 @@ mod tests {
         root
     }
 
-    /// A compiled plan supplies source demand; unchanged bytes reuse one Rust parse and changed bytes replace it.
-    /// A compiled plan supplies source demand; unchanged bytes reuse one Rust parse, changed bytes replace it, and failed reads remain visible.
+    /// Serial and parallel reads agree on test order, failures and macro counts across 34 Rust files with 600 nested parentheses each.
+    /// Unchanged bytes reuse one Rust parse and changed bytes replace it.
     ///
     /// # Panics
     /// Panics only if the fixed fixture cannot be prepared or its planned source is absent.
@@ -1622,8 +1608,31 @@ mod tests {
     /// ´test:unit:prepared-test-facts-track-current-bytes´
     #[test]
     fn prepared_test_facts_track_current_bytes() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(compare_prepared_reads)
+            .expect("start the caller with the ordinary main stack")
+            .join()
+            .expect("complete both schedules");
+    }
+
+    fn write_nested_inputs(root: &std::path::Path) {
+        let nested = format!(
+            "cases! {{ #[test] fn sample() {{ {}1{} }} }}",
+            "(".repeat(600),
+            ")".repeat(600)
+        );
+        for number in 0..34 {
+            let path = format!("vendor/member/src/input{number}.rs");
+            fs::write(root.join(path), &nested).expect("write source");
+        }
+    }
+
+    fn compare_prepared_reads() {
         let fixture =
             declared_package_fixture(&[Pair::singleton("VENDOR", "profile.tests-conform")], true);
+        write_nested_inputs(fixture.path());
+        crate::test_support::track_all(fixture.path());
         let plan = super::execution_plan(
             fixture.path(),
             crate::snapshot::configuration(fixture.path()),
@@ -1634,6 +1643,51 @@ mod tests {
             .find(|source| source.path().ends_with("vendor/member/src/lib.rs"))
             .expect("planned vendor source");
         let path = source.path();
+        let compare = |workers| {
+            let mut facts =
+                crate::source_facts::SourceFacts::new(sources, plan.profiles().constant_sources());
+            facts.workers = workers;
+            let recorded = crate::observation::record_operation(
+                super::observation_profile("check"),
+                crate::observation::Entry::LibraryPlan,
+                |_| {
+                    crate::census::take_planned_census_prepared(fixture.path(), sources, &mut facts)
+                },
+            );
+            let (census, findings) = recorded.value;
+            let stages = &recorded.observation.stages;
+            let batches = stages
+                .iter()
+                .filter(|stage| stage.name == "reader.rust.batch")
+                .count();
+            assert_eq!(batches, usize::from(workers > 1));
+            assert!(
+                recorded.observation.detail_complete,
+                "{workers} threads: {:?}",
+                recorded.observation.loss
+            );
+            let attempts: u64 = stages
+                .iter()
+                .filter_map(|stage| {
+                    stage
+                        .counts
+                        .get(&crate::observation::WorkCounter::ParseRustAttempts)
+                })
+                .sum();
+            assert_eq!(attempts, facts.parse_count() as u64 + 32);
+
+            (census.tests().to_vec(), findings, facts.parse_count())
+        };
+        let missing = fixture.path().join("vendor/member/src/input0.rs");
+        let broken = fixture.path().join("vendor/member/src/input1.rs");
+        fs::remove_file(&missing).expect("remove one input");
+        fs::write(&broken, "fn incomplete(").expect("break another input");
+        let serial = compare(1);
+        assert!(serial.0.len() >= 32);
+        assert_eq!(serial.1.len(), 2);
+        assert_eq!(compare(4), serial);
+        fs::write(&missing, "").expect("restore input");
+        fs::write(&broken, "").expect("repair input");
         let original = fs::read_to_string(fixture.path().join(path)).expect("fixture source");
         let mut facts =
             crate::source_facts::SourceFacts::new(sources, plan.profiles().constant_sources());

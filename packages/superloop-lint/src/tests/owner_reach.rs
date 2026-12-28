@@ -49,9 +49,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::adoption::{Adoption, Owner, index_adoption as build_index_adoption};
-use crate::carrier::index_carrier;
-use crate::code::{CodeSurface, take_code_citations};
-use crate::depend::{cited_edges, retiring_verify};
+use crate::code::{CodeSurface, take_planned_code_citations};
+use crate::depend::cited_edges;
 use crate::engine::analyze;
 use crate::finding::Finding;
 use crate::layers::{derive_reach, verify_layers};
@@ -157,10 +156,6 @@ fn generated_beta_import(root: &Path, package: &str) {
     write(root, &path, &text);
 }
 
-fn corpus(root: &Path) -> crate::plan::CorpusPlan {
-    crate::plan::CorpusPlan::compile(root, crate::universe::UniverseKind::AsWritten, &[])
-}
-
 /// Run the whole check path over a fixture root and keep the layer verdicts.
 fn judge(root: &Path) -> (Vec<Finding>, crate::LayerAnalysis) {
     let packages = packages(root);
@@ -175,7 +170,9 @@ fn judge(root: &Path) -> (Vec<Finding>, crate::LayerAnalysis) {
         )),
         &[],
     );
-    let (sources, _carrier) = index_carrier(root, &corpus(root)).read();
+    let (sources, _carrier) = crate::test_support::projection_plan(root)
+        .labels()
+        .read(root);
     let analysis = analyze(&adoption, &sources, &CodeSurface::default());
     let (counts, findings) = verify_layers(
         &crate::plan::WorkspacePlan::compile(root),
@@ -213,7 +210,9 @@ fn judge_declaring(root: &Path, rows: &[(&str, &str)]) -> (Vec<Finding>, crate::
         )),
         &[],
     );
-    let (sources, _carrier) = index_carrier(root, &corpus(root)).read();
+    let (sources, _carrier) = crate::test_support::projection_plan(root)
+        .labels()
+        .read(root);
     let analysis = analyze(&adoption, &sources, &CodeSurface::default());
     let (counts, findings) = verify_layers(
         &crate::plan::WorkspacePlan::compile(root),
@@ -240,10 +239,11 @@ fn judge_with_code(root: &Path) -> (Vec<Finding>, crate::LayerAnalysis) {
         )),
         &[],
     );
-    let corpus = corpus(root);
-    let (citations, _code_findings) = take_code_citations(root, &packages, &[], &corpus);
+    let plan = crate::test_support::projection_plan(root);
+    let (citations, _code_findings) =
+        take_planned_code_citations(root, plan.profiles().sources(), &[]);
     let code = CodeSurface::default().with_citations(citations);
-    let (sources, _carrier) = index_carrier(root, &corpus).read();
+    let (sources, _carrier) = plan.labels().read(root);
     let analysis = analyze(&adoption, &sources, &code);
     let (counts, findings) = verify_layers(
         &crate::plan::WorkspacePlan::compile(root),
@@ -270,7 +270,9 @@ fn engine_codes(root: &Path) -> Vec<&'static str> {
         )),
         &[],
     );
-    let (sources, _carrier) = index_carrier(root, &corpus(root)).read();
+    let (sources, _carrier) = crate::test_support::projection_plan(root)
+        .labels()
+        .read(root);
 
     analyze(&adoption, &sources, &CodeSurface::default())
         .findings()
@@ -362,7 +364,9 @@ fn judge_imported_root(root: &Path) -> (Vec<Finding>, crate::LayerAnalysis, Vec<
     let adoption = index_adoption(&packages, None, &[])
         .with_declared_owners(snapshot.owners(), Some("PROJECTA"))
         .with_imported(snapshot.normalized_imports());
-    let (sources, _carrier) = index_carrier(root, &corpus(root)).read();
+    let (sources, _carrier) = crate::test_support::projection_plan(root)
+        .labels()
+        .read(root);
     let analysis = analyze(&adoption, &sources, &CodeSurface::default());
     assert!(
         crate::depend::cited_edges(&adoption, &analysis).is_empty(),
@@ -1324,7 +1328,9 @@ fn a_generated_import_instantiates_its_cited_owner_prerequisite() {
         )),
         &[],
     );
-    let (sources, _carrier) = index_carrier(root.path(), &corpus(root.path())).read();
+    let (sources, _carrier) = crate::test_support::projection_plan(root.path())
+        .labels()
+        .read(root.path());
     let analysis = analyze(&adoption, &sources, &CodeSurface::default());
     let edges = cited_edges(&adoption, &analysis);
 
@@ -1344,7 +1350,7 @@ fn a_generated_import_instantiates_its_cited_owner_prerequisite() {
         Pair::singleton("example-alpha", "labels.citations-import-form"),
         Pair::singleton("example-alpha", "labels.mints-well-formed"),
     ];
-    let findings = retiring_verify(&pairs, &edges, Some("index"));
+    let findings = crate::plan::DependencyPlan::from_parts(&pairs, Some("index")).verify(&edges);
     let [
         Finding::MissingPolicyDependency {
             scope,

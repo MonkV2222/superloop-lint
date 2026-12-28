@@ -85,12 +85,8 @@
 //! | [`warns_on_an_undelimited_bracket_import_in_commentary`] | occurrence | cites (´claim:occurrence:an-undelimited-bracketed-import-in-parentheses-warns´) |
 
 use std::borrow::Cow;
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-use crate::census::{CENSUSED_DIRECTORIES, collect_rust_sources};
 use crate::claim::{CLAIM_KIND, CoveredClaim};
 use crate::comment::{LEADERS, comment_regions};
 use crate::constant::{CONST_KIND, CoveredConstant};
@@ -101,13 +97,9 @@ use crate::legacy_profile::{CoveredLegacySite, is_legacy_kind};
 use crate::occurrence::{
     Form, Occurrence, Reading, Syntax, UNDELIMITED_IMPORT_REASON, read_span, undelimited_imports,
 };
-#[cfg(test)]
-use crate::plan::CorpusPlan;
 use crate::plan::ProfileSource;
 use crate::profile::{ACUTE, CodeSpan, CoveredAsset, TEST_KIND, code_spans, line_holds_claim};
 use crate::todo::{CoveredNotice, TODO_KIND};
-#[cfg(test)]
-use crate::workspace::Package;
 
 /// One mint standing in code, offered to the engine's registries.
 ///
@@ -933,61 +925,6 @@ fn backtick_spans(line: &str) -> Vec<BacktickSpan<'_>> {
     }
 
     spans
-}
-
-/// Take the citations every censused Rust source of a workspace stands.
-///
-/// The trees read are the ones the censuses already read, so the surface a
-/// citation may stand on is the surface an asset may stand on, and no source is
-/// checked for one purpose and passed over for the other. The covered assets
-/// travel in because the scan's pass-over is position-aware: which lines are a
-/// profile's standard places is a fact about the census, and only the census
-/// can say it.
-#[must_use]
-#[cfg(test)]
-pub fn take_code_citations(
-    root: &Path,
-    packages: &[Package],
-    assets: &[CoveredAsset],
-    corpus: &CorpusPlan,
-) -> (Vec<CodeCitation>, Vec<Finding>) {
-    let mut citations = Vec::new();
-    let mut findings = Vec::new();
-    let mut seen = BTreeSet::new();
-    let by_source = crate::index::by_source(assets);
-
-    for package in packages {
-        let mut paths = Vec::new();
-
-        for directory in CENSUSED_DIRECTORIES {
-            collect_rust_sources(corpus, &package.directory().join(directory), &mut paths);
-        }
-
-        paths.sort();
-
-        for path in paths {
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-
-            match crate::observation::destination::read_text(root, &root.join(&path)) {
-                Ok(text) => {
-                    let standing = by_source
-                        .get(&path)
-                        .map_or(&[] as &[&CoveredAsset], Vec::as_slice);
-                    let (read, reported) = scan_code_citations(&path, &text, standing);
-                    citations.extend(read);
-                    findings.extend(reported);
-                }
-                Err(error) => findings.push(Finding::TraversalFailure {
-                    path: crate::pattern::display_path(&path),
-                    message: error.to_string(),
-                }),
-            }
-        }
-    }
-
-    (citations, findings)
 }
 
 /// Take commentary citations from the execution plan's finite source projection.

@@ -100,20 +100,14 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-#[cfg(test)]
-use crate::census::collect_rust_sources;
 use crate::claim::project_cells;
 use crate::finding::{Finding, Location};
 use crate::label::Label;
 use crate::occurrence::Syntax;
-#[cfg(test)]
-use crate::plan::CorpusPlan;
 use crate::plan::ProfileSource;
 use crate::profile::{Area, CoveredAsset, classify};
 use crate::roster::OwnerNames;
 use crate::subscribe::Subscription;
-#[cfg(test)]
-use crate::workspace::Package;
 
 /// The kind a matrix head mints, from the displays convention of ADR-T-011.
 ///
@@ -276,95 +270,6 @@ pub fn derive_matrix(
     Label::parse(&format!("{MATRIX_KIND}:{prefix}:{}", segments.join("-")))
 }
 
-/// Every folder of a workspace that carries a Rust source.
-///
-/// The roots are the census's own, so a folder the test profile never reads never
-/// gains a readme either: the two passes agree about what a package's sources are,
-/// and a matrix over a tree with no covered assets would be a table about nothing.
-///
-/// The subscription is consulted per folder, at the readme the projection would
-/// read or write: a folder whose readme stands in an unsubscribed owner's share
-/// is not a matrix folder at all, so neither the verification nor the bootstrap
-/// sweep reaches it. Routing here is what keeps the two modes agreeing about
-/// which folders exist.
-#[must_use]
-#[cfg(test)]
-pub fn folders(
-    packages: &[Package],
-    names: Option<&OwnerNames>,
-    corpus: &CorpusPlan,
-    subscription: &Subscription<'_>,
-) -> (Vec<MatrixFolder>, Vec<Finding>) {
-    let mut found = Vec::new();
-    let mut findings = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut underivable = BTreeSet::new();
-
-    for package in packages {
-        let prefix = crate::roster::effective_owner(names, package.name());
-
-        let mut paths = Vec::new();
-
-        for directory in crate::census::CENSUSED_DIRECTORIES {
-            collect_rust_sources(corpus, &package.directory().join(directory), &mut paths);
-        }
-
-        for path in paths {
-            let Some(directory) = path.parent().map(Path::to_path_buf) else {
-                continue;
-            };
-
-            if !seen.insert(directory.clone()) {
-                continue;
-            }
-
-            let Some(level) = classify(package.directory(), &directory) else {
-                continue;
-            };
-
-            if !subscription.governs(&directory.join(README)) {
-                continue;
-            }
-
-            let Some(prefix) = &prefix else {
-                if underivable.insert(package.name().to_owned()) {
-                    findings.push(Finding::UnderivablePackageName {
-                        owner: package.name().to_owned(),
-                        package: package.name().to_owned(),
-                        directory: package.directory().display().to_string(),
-                    });
-                }
-                continue;
-            };
-            let Some(label) = derive_matrix(
-                &prefix.as_str().to_lowercase(),
-                package.directory(),
-                &directory,
-                level,
-            ) else {
-                findings.push(Finding::UnderivableFolderMatrix {
-                    owner: package.name().to_owned(),
-                    directory: directory.display().to_string(),
-                });
-                continue;
-            };
-
-            let folder = MatrixFolder {
-                directory,
-                package: package.name().to_owned(),
-                level,
-                label,
-            };
-
-            found.push(folder);
-        }
-    }
-
-    found.sort_by(|left, right| left.directory.cmp(&right.directory));
-
-    (found, findings)
-}
-
 /// Derive matrix folders from the execution plan's finite Rust source projection.
 #[must_use]
 pub fn planned_folders(
@@ -499,7 +404,8 @@ pub struct CommittedMatrix {
 /// the next heading.
 #[must_use]
 pub fn committed_matrices(text: &str) -> Vec<CommittedMatrix> {
-    let lines: Vec<&str> = text.split('\n').collect();
+    let normalized = crate::fmt::lf_view(text);
+    let lines: Vec<&str> = normalized.split('\n').collect();
     let mut found = Vec::new();
 
     for (index, line) in lines.iter().enumerate() {
@@ -592,26 +498,6 @@ pub struct MatrixAnalysis {
     pub by_level: BTreeMap<String, usize>,
     /// How many of the folders hold no covered test, and say so.
     pub empty: usize,
-}
-
-/// Verify every committed folder matrix of a workspace.
-///
-/// The folders verified are the ones the routed walk yields, so an
-/// unsubscribed owner's folders are absent from every figure here rather than
-/// counted and excused.
-#[must_use]
-#[cfg(test)]
-pub fn verify_matrices(
-    root: &Path,
-    packages: &[Package],
-    assets: &[CoveredAsset],
-    names: Option<&OwnerNames>,
-    corpus: &CorpusPlan,
-    subscription: &Subscription<'_>,
-) -> (MatrixAnalysis, Vec<Finding>) {
-    let (folders, findings) = folders(packages, names, corpus, subscription);
-
-    verify_folder_rows(root, &folders, assets, findings)
 }
 
 /// Verify the execution plan's finite matrix-folder projection.
@@ -850,53 +736,41 @@ pub fn write_matrix(
 ) -> Option<String> {
     let body = region(folder, assets);
 
-    let Some(text) = existing else {
+    let Some(text) = existing.filter(|text| !text.is_empty()) else {
         return Some(format!("{}\n{}\n", folder.head(), body.join("\n")));
     };
 
-    let committed = committed_matrices(text);
+    let text = crate::fmt::lf_view(text);
+    let committed = committed_matrices(&text);
     let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
 
     let Some(matrix) = committed.first() else {
-        let mut written = Vec::new();
-
-        while lines.last().is_some_and(|line| line.trim().is_empty()) {
-            let _dropped = lines.pop();
-        }
-
-        written.push(String::new());
-        written.push(folder.head());
-        written.extend(body);
-        written.push(String::new());
-
-        lines.extend(written);
-
-        return Some(lines.join("\n"));
+        return Some(format!(
+            "{}\n\n{}\n{}\n",
+            text.trim_end_matches('\n'),
+            folder.head(),
+            body.join("\n")
+        ));
     };
 
     let head = folder.head();
 
-    if same_region(&matrix.lines, &body) && lines.get(matrix.head_line) == Some(&head) {
+    if same_region(&matrix.lines, &body)
+        && text.lines().nth(matrix.head_line) == Some(head.as_str())
+    {
         return None;
     }
 
     let mut replacement = vec![head];
     replacement.extend(body);
 
-    let _removed: Vec<String> = lines
-        .splice(matrix.head_line..matrix.past_last_line, replacement)
-        .collect();
-
-    let mut rewritten = lines.join("\n");
-
-    // A matrix standing last in its readme runs to the end of the file, so the
-    // empty final element the file's trailing newline produces falls inside the
-    // span the splice replaces and is dropped along with it. The bootstrap writes
-    // that newline and the constant sweep preserves it the same way: a rewrite
-    // rewrites the region, never how the file ends.
-    if text.ends_with('\n') && !rewritten.ends_with('\n') {
-        rewritten.push('\n');
+    let mut end = matrix.past_last_line;
+    while end > matrix.head_line + 1 && lines[end - 1].trim().is_empty() {
+        end -= 1;
     }
+    drop(lines.splice(matrix.head_line..end, replacement));
+
+    let rewritten = lines.join("\n");
 
     Some(rewritten)
 }
@@ -907,25 +781,21 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        MatrixFolder, committed_matrices, derive_matrix, region, verify_matrices, write_matrix,
+        MatrixFolder, committed_matrices, derive_matrix, planned_folders, region,
+        verify_planned_matrices, write_matrix,
     };
     use crate::census::{Census, scan_source};
     use crate::finding::Finding;
     use crate::fmt::format_markdown;
-    use crate::plan::CorpusPlan;
+    use crate::plan::ProfileSource;
     use crate::profile::{Area, CoveredAsset, cover};
     use crate::roster::OwnerNames;
     use crate::subscribe::Subscription;
-    use crate::universe::UniverseKind;
     use crate::workspace::Package;
 
     /// The reconciliation the owner-name document declares, as these tests read it.
     fn names() -> OwnerNames {
         OwnerNames::new("example-", [])
-    }
-
-    fn corpus(root: &Path) -> CorpusPlan {
-        CorpusPlan::compile(root, UniverseKind::AsWritten, &[])
     }
 
     /// The acute the code syntax delimits an occurrence with.
@@ -1154,7 +1024,9 @@ mod tests {
     }
 
     /// A workspace root carrying one package, one test source, and a readme.
-    fn root_with(readme: Option<&str>) -> (tempfile::TempDir, Vec<Package>, Vec<CoveredAsset>) {
+    fn root_with(
+        readme: Option<&str>,
+    ) -> (tempfile::TempDir, Vec<MatrixFolder>, Vec<CoveredAsset>) {
         let root = tempfile::tempdir().expect("temporary directory");
         let tests = root.path().join("packages/demo/src/tests");
 
@@ -1165,10 +1037,14 @@ mod tests {
             fs::write(tests.join("README.md"), text).expect("write");
         }
 
-        let packages = vec![Package::new("example-demo", "packages/demo")];
         let assets = assets_of("packages/demo/src/tests/demo.rs", &minting());
 
-        (root, packages, assets)
+        let package = Package::new("example-demo", "packages/demo");
+        let source = ProfileSource::new(&package, "packages/demo/src/tests/demo.rs".into());
+        let (folders, findings) =
+            planned_folders(&[source], Some(&names()), &Subscription::fictional_all());
+        assert!(findings.is_empty(), "{findings:?}");
+        (root, folders, assets)
     }
 
     /// A folder of tests with no readme at all is counted as lacking a matrix
@@ -1179,15 +1055,8 @@ mod tests {
     /// ´test:unit:counts-a-folder-with-no-readme-rather-than-reporting-it´
     #[test]
     fn counts_a_folder_with_no_readme_rather_than_reporting_it() {
-        let (root, packages, assets) = root_with(None);
-        let (analysis, findings) = verify_matrices(
-            root.path(),
-            &packages,
-            &assets,
-            Some(&names()),
-            &corpus(root.path()),
-            &Subscription::fictional_all(),
-        );
+        let (root, folders, assets) = root_with(None);
+        let (analysis, findings) = verify_planned_matrices(root.path(), &folders, &assets);
 
         assert_eq!(analysis.folders, 1);
         assert_eq!(analysis.with_readme, 0);
@@ -1206,15 +1075,8 @@ mod tests {
     /// ´test:unit:counts-a-readme-with-no-matrix-rather-than-reporting-it´
     #[test]
     fn counts_a_readme_with_no_matrix_rather_than_reporting_it() {
-        let (root, packages, assets) = root_with(Some("# The folder\n\nProse only.\n"));
-        let (analysis, findings) = verify_matrices(
-            root.path(),
-            &packages,
-            &assets,
-            Some(&names()),
-            &corpus(root.path()),
-            &Subscription::fictional_all(),
-        );
+        let (root, folders, assets) = root_with(Some("# The folder\n\nProse only.\n"));
+        let (analysis, findings) = verify_planned_matrices(root.path(), &folders, &assets);
 
         assert_eq!(analysis.with_readme, 1);
         assert_eq!(analysis.with_matrix, 0);
@@ -1263,15 +1125,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
                 + "\n";
-            let (root, packages, assets) = root_with(Some(&laid_out));
-            let (analysis, findings) = verify_matrices(
-                root.path(),
-                &packages,
-                &assets,
-                Some(&names()),
-                &corpus(root.path()),
-                &Subscription::fictional_all(),
-            );
+            let (root, folders, assets) = root_with(Some(&laid_out));
+            let (analysis, findings) = verify_planned_matrices(root.path(), &folders, &assets);
             assert_eq!(analysis.stale, 0, "{findings:?}");
             assert!(findings.is_empty(), "{findings:?}");
             let borrowed: Vec<_> = assets.iter().collect();
@@ -1332,7 +1187,7 @@ mod tests {
             canonical.replace("|----|----|-----|", "|----|----|-----|\t"),
             indented,
         ];
-        let (root, packages, _) = root_with(None);
+        let (root, folders, _) = root_with(None);
         fs::write(root.path().join("packages/demo/src/tests/demo.rs"), source).expect("source");
         for changed in mutations {
             fs::write(
@@ -1340,14 +1195,7 @@ mod tests {
                 &changed,
             )
             .expect("matrix");
-            let (analysis, findings) = verify_matrices(
-                root.path(),
-                &packages,
-                &assets,
-                Some(&names()),
-                &corpus(root.path()),
-                &Subscription::fictional_all(),
-            );
+            let (analysis, findings) = verify_planned_matrices(root.path(), &folders, &assets);
             assert_eq!(analysis.stale, 1, "{changed}: {findings:?}");
             assert!(
                 matches!(findings.as_slice(), [Finding::StaleFolderMatrix { .. }]),
@@ -1401,15 +1249,8 @@ mod tests {
     fn reports_a_stale_matrix() {
         let stale =
             current_readme().replace("The widths are identical.", "Something else entirely.");
-        let (root, packages, assets) = root_with(Some(&stale));
-        let (analysis, findings) = verify_matrices(
-            root.path(),
-            &packages,
-            &assets,
-            Some(&names()),
-            &corpus(root.path()),
-            &Subscription::fictional_all(),
-        );
+        let (root, folders, assets) = root_with(Some(&stale));
+        let (analysis, findings) = verify_planned_matrices(root.path(), &folders, &assets);
 
         assert_eq!(analysis.with_matrix, 1);
         assert_eq!(analysis.stale, 1);
@@ -1431,15 +1272,8 @@ mod tests {
             "{}\nA sentence a reader added.\n",
             current_readme().trim_end()
         );
-        let (root, packages, assets) = root_with(Some(&edited));
-        let (analysis, findings) = verify_matrices(
-            root.path(),
-            &packages,
-            &assets,
-            Some(&names()),
-            &corpus(root.path()),
-            &Subscription::fictional_all(),
-        );
+        let (root, folders, assets) = root_with(Some(&edited));
+        let (analysis, findings) = verify_planned_matrices(root.path(), &folders, &assets);
 
         assert_eq!(
             analysis.stale, 1,
@@ -1460,15 +1294,8 @@ mod tests {
     #[test]
     fn reports_a_title_stating_the_wrong_level() {
         let wrong = current_readme().replace("## Crate test matrix", "## Unit test matrix");
-        let (root, packages, assets) = root_with(Some(&wrong));
-        let (analysis, findings) = verify_matrices(
-            root.path(),
-            &packages,
-            &assets,
-            Some(&names()),
-            &corpus(root.path()),
-            &Subscription::fictional_all(),
-        );
+        let (root, folders, assets) = root_with(Some(&wrong));
+        let (analysis, findings) = verify_planned_matrices(root.path(), &folders, &assets);
 
         assert_eq!(analysis.misderived, 1);
         let [
@@ -1493,15 +1320,8 @@ mod tests {
     #[test]
     fn reports_a_readme_carrying_two_matrix_heads() {
         let twice = format!("{}\n{}", current_readme(), current_readme());
-        let (root, packages, assets) = root_with(Some(&twice));
-        let (_analysis, findings) = verify_matrices(
-            root.path(),
-            &packages,
-            &assets,
-            Some(&names()),
-            &corpus(root.path()),
-            &Subscription::fictional_all(),
-        );
+        let (root, folders, assets) = root_with(Some(&twice));
+        let (_analysis, findings) = verify_planned_matrices(root.path(), &folders, &assets);
 
         assert!(
             matches!(findings.as_slice(), [Finding::RepeatedFolderMatrix { .. }]),
@@ -1567,6 +1387,10 @@ mod tests {
         let assets = assets_of("packages/demo/src/tests/demo.rs", &minting());
         let borrowed: Vec<&CoveredAsset> = assets.iter().collect();
         let once = write_matrix(None, &folder, &borrowed).expect("a first write");
+        assert_eq!(
+            write_matrix(Some(""), &folder, &borrowed).as_ref(),
+            Some(&once)
+        );
 
         assert_eq!(
             write_matrix(Some(&once), &folder, &borrowed),
@@ -1597,6 +1421,20 @@ mod tests {
             current.ends_with('\n'),
             "the bootstrap ends the file with a newline"
         );
+
+        let windows = current.replace('\n', "\r\n");
+        assert!(write_matrix(Some(&windows), &folder, &borrowed).is_none());
+        let added =
+            write_matrix(Some("Title\r\n\r\nIntro"), &folder, &borrowed).expect("add matrix");
+        let added = crate::observation::destination::render("Title\r\n\r\nIntro", &added);
+        assert_eq!(added, format!("Title\r\n\r\nIntro\r\n\r\n{windows}"));
+        let mixed = format!("Before\r\n\n{windows}\n# After\nTail\r\n");
+        let edited = mixed.replace("The widths are identical.", "Original wording changed.");
+        let repaired =
+            write_matrix(Some(&edited), &folder, &borrowed).expect("repair mixed readme");
+        let repaired = crate::observation::destination::render(&edited, &repaired);
+        assert_eq!(repaired, mixed);
+        assert!(write_matrix(Some(&repaired), &folder, &borrowed).is_none());
 
         let stale = current.replace("The widths are identical.", "Something else entirely.");
         let repaired =

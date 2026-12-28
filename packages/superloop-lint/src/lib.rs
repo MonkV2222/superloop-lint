@@ -166,8 +166,6 @@ pub use burn::{
     decode_external_values, index_burn_lists, verify,
 };
 pub use carrier::Source;
-#[cfg(test)]
-pub use carrier::{Carrier, index_carrier};
 pub use catalogue::{
     CATALOG, Codec, CompiledProgram, DeclaredKind, Dependency, PUBLIC_PACK_BURN_FAMILY,
     PUBLIC_PACK_BURN_POLICY, Policy, ProgramCatalog, Scope, catalogued, is_policy_identifier,
@@ -192,8 +190,8 @@ pub use constant::{
     scan_constants, take_planned_constant_census as take_constant_census, write_pins,
 };
 pub use control::{
-    Anomaly, Control, Identity, MaintenanceMode, Row as ListRow, lower, lower_lists,
-    lower_lists_with_plan, maintain_generated_with_plan, render_lists,
+    Anomaly, Control, Identity, MaintenanceMode, Row as ListRow, lower,
+    maintain_generated_with_plan, render_lists, rewrite_lists,
 };
 pub use coverage::{
     ClaimCoverage, ClaimSite, CoverageCounts, CoverageSummary, DEFAULT_UNCITED, IntentSite,

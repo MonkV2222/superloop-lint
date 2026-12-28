@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.38.0
+
+### What may newly fail
+
+- A path rule that refers back to itself now stops configuration with exit 1, even if it matches a prefix first. This includes cycles through other rules. Use ABNF repetition for a sequence or write out the allowed depths. Long paths and nested repetitions could previously exhaust the stack or keep a check running for minutes.
+- A pipe, socket or device selected as a project file now gives a read error instead of waiting for input. Replace it with a regular file or remove it from the selection. If `burn --write` reports an incomplete owner and policy, restore the named input and retry. The affected rows and their reasons stay in the list. You can still supply a census list or an external register through process substitution.
+
+### What reads differently
+
+- Licence headers and generated Markdown accept CRLF. Project writers keep the original bytes of unchanged lines before and after an edit and use the file’s first line ending between them. The linter’s own checkout uses LF.
+- `fmt --check` gives the first line that would change and a repair command. Read `changed[].line` and `changed[].repair.argv` in JSON when the name is valid UTF-8. An unclosed code fence at the end can put the reported line one past the end. On Windows, names discovered below a directory use `/`.
+- To choose Python, set `SUPERLOOP_LINT_PYTHON` to one executable name or path. Leave it unset to try `python3`, then `python` if the first cannot start. On Windows a silent Store placeholder also leads to the second attempt. An interpreter that replies but lacks a required feature gives an error. JSON reports record the chosen runtime.
+
+### What takes less time
+
+- `check` prepares Rust facts with up to four workers, within the parallelism the operating system reports. Fewer than 32 Rust inputs run serially. On 28 December 2026 we ran the release binaries of 0.37.1 and this release three times each on two Linux checkouts, alternating versions. Median wall time for a check with 442 failures fell from 3.30 to 2.21 seconds. A clean check fell from 3.97 to 2.14 seconds.
+- To run the tests as the gate does, use `cargo test --locked --workspace --no-fail-fast --profile gate`. A Linux comparison on 28 December 2026 ran all 1,253 tests at 0.37.1 in 13 and 14 seconds with this profile after a separate 61-second build. The default profile took 293 to 513 seconds across three runs.
+
+### For library callers
+
+Match `GrammarDefect::RecursiveRule` in place of `LeftRecursion`. Replace `lower_lists` and `lower_lists_with_plan` with `maintain_generated_with_plan(plan.control_write(), MaintenanceMode::Write, &[], &[])` to lower allowances across all active pairs. Inspect the returned `Control` for refusal or remaining failures. Use `rewrite_lists` to preview a rendering in memory.
+
+When constructing `FormatChange`, supply the first differing line in `line` and the optional command in `repair`.
+
+`write_index` and `write_matrix` return LF text, so pass the original and the returned text to `observation::destination::render` before saving to preserve the file’s line endings.
+
 ## 0.37.1
 
 [Contributing](CONTRIBUTING.md) explains how to report a problem or offer a fix. [Security](SECURITY.md) explains what to report privately and how to send it. The linter behaves as it did in 0.37.0.

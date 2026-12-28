@@ -89,7 +89,7 @@ pub(crate) fn observe_python_reader_failure(stage: &str, path: &std::path::Path,
             error.to_owned()
         } else {
             format!(
-                "Python {stage} reader failed for {}: {error}; check that python3 on PATH runs the reader for that file, then rerun (see sec:indexlinter:python-test-reading)",
+                "Python {stage} reader failed for {}: {error}; set SUPERLOOP_LINT_PYTHON to a Python executable that reads that file, then rerun (see sec:indexlinter:python-test-reading)",
                 crate::pattern::display_path(path)
             )
         }

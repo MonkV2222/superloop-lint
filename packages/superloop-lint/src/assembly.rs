@@ -139,8 +139,6 @@ use crate::catalogue::Codec;
 use crate::finding::{Finding, Location};
 use crate::label::Label;
 use crate::prose::scan_markdown;
-#[cfg(test)]
-use crate::snapshot::Snapshot;
 
 /// The single header cell that marks a table as an assembly manifest.
 ///
@@ -205,29 +203,6 @@ impl Assembly {
     pub fn target(&self) -> &Path {
         &self.target
     }
-}
-
-/// The assemblies a snapshot's publication rows declare.
-#[must_use]
-#[cfg(test)]
-pub fn retiring_index_assemblies(declared: &Snapshot) -> Vec<Assembly> {
-    retiring_index_publications(declared)
-        .rows()
-        .iter()
-        .map(|publication| publication.assembly().clone())
-        .collect()
-}
-
-/// The publication rows the assembly document declares.
-///
-/// The owner is no longer asked of the partition, because the document states it:
-/// a publication row stands on the table of the owner it belongs to, so the
-/// attribution the partition would have derived is written where the parts and
-/// the target are.
-#[must_use]
-#[cfg(test)]
-pub fn retiring_index_publications(declared: &Snapshot) -> Publications {
-    Publications::new(declared.declared_publications())
 }
 
 /// One publication row: an owner, its parts, and the document they publish.
@@ -534,7 +509,7 @@ fn is_draft_paragraph(events: &[Event<'_>]) -> bool {
 
 /// Assemble one adopted pair, and report everything that stood in the way.
 ///
-/// The returned text is the bytes the publication must carry. It is absent when
+/// The returned text uses LF for each line break in the publication. It is absent when
 /// the parts could not all be read, which is exactly when no freshness judgment
 /// can be formed — reporting the document stale because a part is missing would
 /// name the wrong repair.
@@ -708,7 +683,12 @@ pub fn write_assembly(root: &Path, assembly: &Assembly, text: &str) -> Result<()
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
 
-    crate::observation::destination::write_project(root, &path, text)
+    let existing = match crate::observation::destination::read_text(root, &path) {
+        Ok(source) => source,
+        Err(error) if crate::observation::destination::absent(&path, &error) => String::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    crate::observation::destination::write_project(root, &path, &existing, text)
         .map_err(|error| error.to_string())
 }
 
@@ -725,7 +705,8 @@ fn assemble_text(assembly: &Assembly, parts: &[String]) -> String {
     let mut assembled = banner(assembly);
 
     for part in parts {
-        let body = part.trim();
+        let normalized = crate::fmt::lf_view(part);
+        let body = normalized.trim();
 
         if body.is_empty() {
             continue;
@@ -885,14 +866,20 @@ fn freshness(root: &Path, assembly: &Assembly, text: &str) -> Vec<Finding> {
             path: display(assembly.target()),
             message: error.to_string(),
         }],
-        Ok(found) if found == text => Vec::new(),
-        Ok(found) => stale(first_difference(text, &found), false),
+        Ok(found) => {
+            let actual = crate::fmt::lf_view(&found);
+            if actual == text {
+                Vec::new()
+            } else {
+                stale(first_difference(text, &actual), false)
+            }
+        }
     }
 }
 
 /// Where the committed publication first stops being the assembly.
 ///
-/// The comparison itself is over the whole byte strings and nothing else; this
+/// Both inputs here use LF for every CRLF pair; this
 /// only says where, so that a reader has somewhere to look. No digest is taken,
 /// per the artifact case of (´rule:lintcontracts:projections´).
 fn first_difference(expected: &str, found: &str) -> String {
@@ -1470,6 +1457,28 @@ mod tests {
         let (_assembled, findings) = verify_assembly(root.path(), &assembly());
 
         assert_eq!(codes(&findings), Vec::<&str>::new());
+        let target = root.path().join(TARGET);
+        let windows = text.replace('\n', "\r\n");
+        fs::write(&target, &windows).expect("convert target");
+        let part = root.path().join(PARTS).join("alpha.md");
+        let source = fs::read_to_string(&part).expect("part");
+        fs::write(&part, source.replace('\n', "\r\n")).expect("convert one part");
+        assert_eq!(
+            codes(&verify_assembly(root.path(), &assembly()).1),
+            Vec::<&str>::new()
+        );
+        fs::write(&target, windows.trim_end_matches("\r\n")).expect("drop final newline");
+        assert_eq!(verify_assembly(root.path(), &assembly()).1.len(), 1);
+        fs::write(&part, "Updated\r\npart.\r\n").expect("edit part");
+        let repaired = settle(root.path());
+        assert_eq!(
+            fs::read_to_string(&target).expect("target"),
+            repaired.replace('\n', "\r\n")
+        );
+        assert_eq!(
+            codes(&verify_assembly(root.path(), &assembly()).1),
+            Vec::<&str>::new()
+        );
     }
 
     /// A manifest may declare itself a draft by carrying the marker, which is

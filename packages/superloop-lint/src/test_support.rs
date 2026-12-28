@@ -20,22 +20,6 @@ use crate::{FixOutcome, fix_profile, fix_todos};
 #[path = "../tests/support/git.rs"]
 mod git_fixture;
 
-/// Load a minimal declared surface carrying an invented owner partition.
-///
-/// # Panics
-///
-/// Panics if the temporary surface cannot be written or does not load.
-pub fn snapshot_with_partition(partitions: &[OwnerRow]) -> Snapshot {
-    let root = tempfile::tempdir().expect("temporary declaration root");
-    write_surface(root.path(), partitions, &[]);
-
-    let Configuration::Present(snapshot) = configuration(root.path()) else {
-        panic!("the invented surface must load");
-    };
-
-    *snapshot
-}
-
 /// Load an explicit fictional snapshot that activates all projections over
 /// every path.
 ///
@@ -60,6 +44,19 @@ pub fn projection_snapshot() -> Snapshot {
     };
 
     *snapshot
+}
+
+/// Compile the projection declaration over the files in a graph fixture.
+///
+/// # Panics
+/// Panics if the fixture cannot be staged or its declaration is refused.
+pub fn projection_plan(root: &Path) -> crate::plan::ExecutionPlan {
+    track_all(root);
+    crate::plan::ExecutionPlan::compile(
+        root,
+        Configuration::Present(Box::new(projection_snapshot())),
+    )
+    .expect("fixture projections")
 }
 
 /// Write an explicit fictional label surface over every path in a fixture.
@@ -91,7 +88,7 @@ fn fictional_partition() -> OwnerRow {
     OwnerRow {
         name: String::from("fictional-root"),
         owner: String::from("PROJECTA"),
-        pattern: AbnfPattern::parse("*VCHAR").expect("the wildcard pattern parses"),
+        pattern: AbnfPattern::parse("*PATHCHAR").expect("the wildcard pattern parses"),
     }
 }
 

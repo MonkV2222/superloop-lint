@@ -100,20 +100,14 @@ use serde::Serialize;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, ImplItem, Item, Lit, Meta, TraitItem, Type};
 
-#[cfg(test)]
-use crate::census::collect_rust_sources;
 use crate::census::{DocComment, byte_offset, read_doc};
 use crate::comment::LEADERS;
 use crate::finding::{Finding, Location, UnwarrantedPinReason};
 use crate::label::Label;
 use crate::occurrence::{Form, Reading, read_span};
-#[cfg(test)]
-use crate::plan::CorpusPlan;
 use crate::plan::ProfileSource;
 use crate::profile::{ACUTE, code_spans};
 use crate::subscribe::Subscription;
-#[cfg(test)]
-use crate::workspace::Package;
 
 /// The kind token this profile governs.
 ///
@@ -1243,82 +1237,6 @@ pub fn analyze_constants(
     (analysis, covered, findings)
 }
 
-/// The directory of a package whose Rust sources the constant census reads.
-///
-/// One root, not two: what a test fixes is fixed for the test, and the record's
-/// census admits production sources alone — a covered constant stands in a Rust
-/// source under the package's own source root, which is the tree named here
-/// (ADR-T-018, The constant label profile).
-///
-/// ´const:indexlinter:constant-census-production-root´ (ADR-T-018, The constant label profile)
-/// ´const:indexlinter:constant-census-production-root-word-src´
-#[cfg(test)]
-const CENSUSED_DIRECTORY: &str = "src";
-
-/// The directory of a package's crate tests, which the census passes over.
-///
-/// The same census carves this tree back out of the root above, because the
-/// argument for warranting a value — that a reader meeting it will ask why it is
-/// that and not another — is an argument about code that ships
-/// (ADR-T-018, The constant label profile).
-///
-/// ´const:indexlinter:constant-census-excluded-tree´ (ADR-T-018, The constant label profile)
-/// ´const:indexlinter:constant-census-excluded-tree-text-x9365b9f3´
-#[cfg(test)]
-const CRATE_TESTS: &str = "src/tests";
-
-/// Take the constant census of every package of a workspace.
-#[must_use]
-#[cfg(test)]
-pub fn take_constant_census(
-    root: &Path,
-    packages: &[Package],
-    corpus: &CorpusPlan,
-) -> (ConstantCensus, Vec<Finding>) {
-    let mut census = ConstantCensus::default();
-    let mut findings = Vec::new();
-
-    for package in packages {
-        let mut paths = Vec::new();
-
-        collect_rust_sources(
-            corpus,
-            &package.directory().join(CENSUSED_DIRECTORY),
-            &mut paths,
-        );
-        paths.sort();
-
-        for path in paths {
-            if path.starts_with(package.directory().join(CRATE_TESTS)) {
-                continue;
-            }
-
-            let text = match crate::observation::destination::read_text(root, &root.join(&path)) {
-                Ok(text) => text,
-                Err(error) => {
-                    findings.push(Finding::TraversalFailure {
-                        path: crate::pattern::display_path(&path),
-                        message: error.to_string(),
-                    });
-                    continue;
-                }
-            };
-
-            census.files_scanned += 1;
-
-            match scan_constants(package.name(), &path, &text) {
-                Ok(declarations) => census.declarations.extend(declarations),
-                Err(message) => findings.push(Finding::SourceParseFailure {
-                    path: crate::pattern::display_path(&path),
-                    message,
-                }),
-            }
-        }
-    }
-
-    (census, findings)
-}
-
 /// Take the constant census from the execution plan's finite source projection.
 #[must_use]
 pub fn take_planned_constant_census(
@@ -1337,9 +1255,9 @@ pub fn take_planned_constant_census_prepared(
     let mut census = ConstantCensus::default();
     let mut findings = Vec::new();
 
-    for source in sources {
+    for (source, input) in sources.iter().zip(facts.inputs(root, sources)) {
         let path = source.path();
-        let text = match crate::observation::destination::read_text(root, &root.join(path)) {
+        let text = match input {
             Ok(text) => text,
             Err(error) => {
                 census
@@ -1370,32 +1288,6 @@ pub fn take_planned_constant_census_prepared(
     }
 
     (census, findings)
-}
-
-#[cfg(test)]
-pub fn retiring_constant_source_rows(
-    packages: &[Package],
-    corpus: &CorpusPlan,
-) -> Vec<(String, PathBuf)> {
-    let mut rows = Vec::new();
-
-    for package in packages {
-        let mut paths = Vec::new();
-        collect_rust_sources(
-            corpus,
-            &package.directory().join(CENSUSED_DIRECTORY),
-            &mut paths,
-        );
-        paths.sort();
-        rows.extend(
-            paths
-                .into_iter()
-                .filter(|path| !path.starts_with(package.directory().join(CRATE_TESTS)))
-                .map(|path| (package.name().to_owned(), path)),
-        );
-    }
-
-    rows
 }
 
 /// Take the constant census of one Rust source.
@@ -2744,6 +2636,13 @@ mod tests {
         assert!(
             written.contains(&pin("eviction-batch-bound", "count", "16")),
             "the pin stands after the sweep: {written}"
+        );
+
+        let crlf = text.replace('\n', "\r\n");
+        let proposal = write_pins(&crlf, &borrowed).expect("a missing pin");
+        assert_eq!(
+            crate::observation::destination::render(&crlf, &proposal),
+            written.replace('\n', "\r\n")
         );
 
         let (analysis, again, findings) = analyze_one(&written);

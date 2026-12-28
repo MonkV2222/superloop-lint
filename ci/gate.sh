@@ -50,7 +50,7 @@ python3 --version
 battery fmt cargo fmt --all -- --check
 battery clippy cargo clippy --locked --workspace --all-targets -- -D warnings
 battery doc env RUSTDOCFLAGS=-Dwarnings cargo doc --locked --workspace --no-deps
-battery tests cargo test --locked --workspace --no-fail-fast
+battery tests cargo test --locked --workspace --no-fail-fast --profile gate
 battery build cargo build --locked --release -p superloop-lint
 LINTER="$CARGO_TARGET_DIR/release/superloop-lint"
 if [ -x "$LINTER" ]; then

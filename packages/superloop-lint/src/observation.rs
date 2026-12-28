@@ -83,6 +83,7 @@ pub enum CoverageEnd {
 #[serde(rename_all = "kebab-case")]
 pub enum Schedule {
     Serial,
+    ScopedRust,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coverage {
@@ -632,7 +633,7 @@ fn destination_stages(profile: &Profile) -> &'static [StageDescriptor] {
 
 fn profile_token(profile: &Profile) -> String {
     let version = match profile.selector {
-        "burn-maintenance" | "burn-write" => 3,
+        "check" | "burn-maintenance" | "burn-write" => 3,
         _ => 2,
     };
     format!("{}-spans-v{version}", profile.selector)
@@ -766,6 +767,14 @@ impl OperationHandle {
                 state.root_start,
             )
         };
+        if record
+            .stages
+            .iter()
+            .any(|stage| stage.name == "reader.rust.batch")
+        {
+            record.coverage.schedule = Schedule::ScopedRust;
+        }
+
         for span in live {
             let span = locked(&span);
             if span.entered && !span.closed && (span.row != Some(0) || span.suppressed) {

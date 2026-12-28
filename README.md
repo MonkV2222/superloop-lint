@@ -34,6 +34,8 @@ See [Standalone linter installation](docs/concepts/install-form.md) for the desi
 
 See [For maintainers](CONTRIBUTING.md#for-maintainers) for the checks required for changes and releases and where to find the rules cited here.
 
+Before each release and after changes to dependencies, platform code or file access, check that the linter library and binaries compile for Windows. With the target installed, run `cargo check --locked --target x86_64-pc-windows-msvc -p superloop-lint --lib --bins`. On Linux with nightly Rust and its matching `rust-src` component, you can instead run `cargo check --locked -Zbuild-std=std,panic_abort --target x86_64-pc-windows-msvc -p superloop-lint --lib --bins`. Record compilation separately from running the program on Windows.
+
 See `EXTRACTION.md` for source provenance and transformations.
 
 The linter's contracts and conformance documents are in `docs/spec/` under their original labels. The shared machine-output contract remains in [superloop-tools](https://github.com/coraxloop/superloop-tools/blob/main/docs/spec/output.md).

@@ -40,18 +40,9 @@
 //! | [`presence_satisfies_and_absence_does_not_waive`] | depend | A prerequisite is satisfied by presence and nothing more, and absence of the dependent pair is not a waiver: a policy nobody activated for an owner requires nothing of that owner, while activating it requires the whole of what it rests on. |
 //! | [`findings_are_ordered_by_their_identifiers`] | depend | Findings are ordered by the requiring owner, the requiring policy, the scope and the required pair, before any location — so two runs over one snapshot report the same list in the same order. |
 
-#[cfg(test)]
-use std::collections::{BTreeMap, BTreeSet};
-
 use crate::adoption::Adoption;
-#[cfg(test)]
-use crate::catalogue::{Scope, catalogued};
 use crate::engine::Analysis;
-#[cfg(test)]
-use crate::finding::Finding;
 use crate::finding::Location;
-#[cfg(test)]
-use crate::snapshot::Pair;
 
 /// One citation reaching from an owner's sources into another owner's corpus.
 ///
@@ -102,155 +93,16 @@ pub fn cited_edges(adoption: &Adoption, analysis: &Analysis) -> Vec<CitedEdge> {
 
     edges
 }
-
-/// Check every activated pair's prerequisites against the activated set.
-///
-/// The result is sorted by the requiring owner, the requiring policy, the scope,
-/// the required owner and the required policy, before any location — so two runs
-/// over one snapshot report the same list in the same order however the citations
-/// happened to be harvested.
-///
-/// The root owner is the partition's rather than this binary's, and it is passed
-/// in because a fixed-owner edge names it. A partition naming none instantiates
-/// no fixed-owner edge: a repository-wide verdict wanted of an owner nobody can
-/// identify names a pair nobody can activate, and the defect to repair is the
-/// partition rather than the pair it would have asked for.
-#[must_use]
-#[cfg(test)]
-pub fn retiring_verify(
-    pairs: &[Pair],
-    citations: &[CitedEdge],
-    root_owner: Option<&str>,
-) -> Vec<Finding> {
-    let declared: BTreeSet<&Pair> = pairs.iter().collect();
-    let cited = first_citations(citations);
-    let mut findings = Vec::new();
-
-    for pair in pairs {
-        let Some(policy) = catalogued(&pair.policy) else {
-            continue;
-        };
-
-        for edge in policy.dependencies {
-            match edge.scope {
-                Scope::SameOwner => {
-                    require(
-                        &declared,
-                        pair,
-                        edge.scope,
-                        &pair.owner,
-                        edge.policy,
-                        None,
-                        &mut findings,
-                    );
-                }
-                Scope::FixedOwner => {
-                    if let Some(root) = root_owner {
-                        require(
-                            &declared,
-                            pair,
-                            edge.scope,
-                            root,
-                            edge.policy,
-                            None,
-                            &mut findings,
-                        );
-                    }
-                }
-                Scope::CitedOwner => {
-                    for ((owner, target), location) in &cited {
-                        if owner != &pair.owner {
-                            continue;
-                        }
-
-                        require(
-                            &declared,
-                            pair,
-                            edge.scope,
-                            target,
-                            edge.policy,
-                            Some(location),
-                            &mut findings,
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    findings.sort_by(|left, right| sort_key(left).cmp(&sort_key(right)));
-    findings
-}
-
-/// The first citation, in byte-path and source order, for each owner-and-target pair.
-#[cfg(test)]
-fn first_citations(citations: &[CitedEdge]) -> BTreeMap<(String, String), Location> {
-    let mut first: BTreeMap<(String, String), Location> = BTreeMap::new();
-
-    for edge in citations {
-        let key = (edge.owner.clone(), edge.target.clone());
-
-        first
-            .entry(key)
-            .and_modify(|held| {
-                if edge.location < *held {
-                    *held = edge.location.clone();
-                }
-            })
-            .or_insert_with(|| edge.location.clone());
-    }
-
-    first
-}
-
-/// Record a finding when one required pair is not activated.
-#[cfg(test)]
-fn require(
-    declared: &BTreeSet<&Pair>,
-    pair: &Pair,
-    scope: Scope,
-    required_owner: &str,
-    required_policy: &str,
-    location: Option<&Location>,
-    findings: &mut Vec<Finding>,
-) {
-    let required = Pair::singleton(required_owner, required_policy);
-
-    if declared.contains(&required) {
-        return;
-    }
-
-    findings.push(Finding::MissingPolicyDependency {
-        owner: pair.owner.clone(),
-        policy: pair.policy.clone(),
-        scope: scope.as_str(),
-        required_owner: required.owner,
-        required_policy: required.policy,
-        location: location.cloned(),
-    });
-}
-
-/// The five identifiers a dependency finding is ordered by.
-#[cfg(test)]
-fn sort_key(finding: &Finding) -> (&str, &str, &str, &str, &str) {
-    match finding {
-        Finding::MissingPolicyDependency {
-            owner,
-            policy,
-            scope,
-            required_owner,
-            required_policy,
-            ..
-        } => (owner, policy, scope, required_owner, required_policy),
-        _ => ("", "", "", "", ""),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{CitedEdge, retiring_verify as verify};
+    use super::CitedEdge;
     use crate::finding::{Finding, Location};
+    use crate::plan::DependencyPlan;
     use crate::snapshot::Pair;
+
+    fn verify(pairs: &[Pair], citations: &[CitedEdge], root_owner: Option<&str>) -> Vec<Finding> {
+        DependencyPlan::from_parts(pairs, root_owner).verify(citations)
+    }
 
     /// The root owner an invented partition names, standing for the one a
     /// declaration derives.

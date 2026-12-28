@@ -2815,7 +2815,7 @@ fn unreadable_policy_names_member() {
     assert_eq!(
         lines,
         [
-            ".linter/policy-spdx.toml: Is a directory (os error 21). This must be readable UTF-8 text. Fix the reported cause and retry."
+            ".linter/policy-spdx.toml: found a directory. Choose a regular file or remove the path from the selection. This must be readable UTF-8 text. Fix the reported cause and retry."
         ]
     );
 }

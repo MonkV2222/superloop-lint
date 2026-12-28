@@ -79,6 +79,11 @@ pub const WRITE_OBSERVATION_PROFILE: crate::observation::Profile = crate::observ
 /// One Markdown file changed, or found to need a change, by the formatter.
 #[derive(Debug, Clone, Serialize)]
 pub struct FormatChange {
+    /// First differing line, counting from one, or one past the last line for an insertion at EOF.
+    pub line: usize,
+    /// The formatter invocation for this path, relative to the original working directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<crate::Repair>,
     /// The path exactly as reached from the command's arguments.
     pub path: String,
     /// Wall time spent parsing, guarding, and, where enabled, writing the file.
@@ -273,6 +278,7 @@ impl std_fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 struct PlannedWrite {
+    line: usize,
     path: PathBuf,
     rendered: String,
     elapsed: Duration,
@@ -350,6 +356,7 @@ pub fn format_paths(paths: &[PathBuf], check: bool) -> Result<FormatReport, Form
 
         if rendered != source {
             planned.push(PlannedWrite {
+                line: changed_line(&source, &rendered),
                 path,
                 rendered,
                 elapsed: file_started.elapsed(),
@@ -374,6 +381,20 @@ pub fn format_paths(paths: &[PathBuf], check: bool) -> Result<FormatReport, Form
         }
 
         changed.push(FormatChange {
+            line: change.line,
+            repair: change
+                .path
+                .to_str()
+                .filter(|_| check)
+                .map(|path| crate::Repair::Command {
+                    text: "Format this Markdown file.".to_owned(),
+                    argv: vec![
+                        env!("CARGO_PKG_NAME").to_owned(),
+                        "fmt".to_owned(),
+                        "--".to_owned(),
+                        path.to_owned(),
+                    ],
+                }),
             path: change.path.to_string_lossy().into_owned(),
             elapsed_micros: change.elapsed.as_micros(),
         });
@@ -401,6 +422,61 @@ pub fn format_paths(paths: &[PathBuf], check: bool) -> Result<FormatReport, Form
 /// Returns an error when the serializer rejects the parser's event stream or
 /// when re-parsing proves that the rendered stream is not equivalent.
 pub fn format_markdown(source: &str) -> Result<String, FormatError> {
+    let input = lf_view(source);
+    let rendered = format_lf(&input).map_err(|mut error| {
+        // Diagnostic ranges address the bytes on disk, including the CR in
+        // every preceding CRLF. Count only removed bytes before each endpoint.
+        let original = |offset: usize| {
+            let mut mapped = offset;
+            for (at, _) in source.match_indices("\r\n") {
+                if at >= mapped {
+                    break;
+                }
+                mapped += 1;
+            }
+            mapped
+        };
+        match &mut error.kind {
+            FormatErrorKind::Source(range) => *range = original(range.start)..original(range.end),
+            FormatErrorKind::Serialization(Some(start)) => *start = original(*start),
+            FormatErrorKind::Guard(rejection) => {
+                let range = &rejection.input_range;
+                let line = input[..range.start]
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count()
+                    + 1;
+                rejection.input_range = original(range.start)..original(range.end);
+                return FormatError::guard(rejection.clone(), line);
+            }
+            FormatErrorKind::Other | FormatErrorKind::Serialization(None) => {}
+        }
+
+        error
+    })?;
+    Ok(crate::observation::destination::render(source, &rendered))
+}
+
+/// Compare complete lines so adding the last newline identifies its own line.
+fn changed_line(original: &str, rendered: &str) -> usize {
+    lf_view(original)
+        .split_inclusive('\n')
+        .zip(lf_view(rendered).split_inclusive('\n'))
+        .take_while(|(left, right)| left == right)
+        .count()
+        + 1
+}
+
+/// A text comparison keeps lone carriage returns and terminal empty lines.
+pub fn lf_view(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains("\r\n") {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+fn format_lf(source: &str) -> Result<String, FormatError> {
     let render_stage = crate::observation_span!("fmt.render").entered();
     let slots = overlay_slot_lines(source);
     let mut rendered = if slots.is_empty() {
@@ -881,12 +957,30 @@ fn markdown_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, FormatError> {
             if entry.file_name().eq_ignore_ascii_case(".git") {
                 continue;
             }
+            // Verbatim Windows paths need native separators even below the supplied directory.
+            let child = if matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if prefix.kind().is_verbatim())
+            {
+                path.join(entry.file_name())
+            } else {
+                // Preserve the supplied prefix. PathBuf::push adds a backslash on Windows.
+                let mut child = path.as_os_str().to_owned();
+                if !path.to_string_lossy().ends_with(std::path::is_separator)
+                    && path
+                        .components()
+                        .next_back()
+                        .is_some_and(|part| !matches!(part, std::path::Component::Prefix(_)))
+                {
+                    child.push("/");
+                }
+                child.push(entry.file_name());
+                PathBuf::from(child)
+            };
             let file_type = entry.file_type().map_err(|error| {
-                FormatError::at(&entry.path(), format_args!("could not inspect: {error}"))
+                FormatError::at(&child, format_args!("could not inspect: {error}"))
             })?;
 
-            if file_type.is_dir() || (file_type.is_file() && is_markdown(&entry.path())) {
-                children.push(entry.path());
+            if file_type.is_dir() || (file_type.is_file() && is_markdown(&child)) {
+                children.push(child);
             }
         }
 

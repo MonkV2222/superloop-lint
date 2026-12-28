@@ -89,6 +89,7 @@
 //! | [`refuses_a_notice_whose_marker_has_moved`] | fix | cites (´claim:fix:a-place-the-sweep-cannot-repair-is-refused-and-left-untouched´) |
 //! | [`restores_a_perturbed_notice_to_the_canonical_form`] | fix | A notice perturbed by hand is restored to exactly the bytes the sweep writes from a clean line — not merely to something the reader accepts. The canonical form is taken from the writer itself rather than typed into the test, so the guarantee cannot drift with the writer: a label that is not the derivation, a label of the wrong area, and no label at all all converge on the one form, and the restored line then stands. |
 
+use crate::observation::destination::write_project;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -294,11 +295,8 @@ pub fn fix_profile(
                     continue;
                 }
                 let _stage = crate::observation_span!("fix.test.mutate").entered();
-                if let Err(error) = crate::observation::destination::write_project(
-                    root,
-                    &root.join(&path),
-                    rewritten,
-                ) {
+                let file = root.join(&path);
+                if let Err(error) = write_project(root, &file, &text, &rewritten) {
                     findings.push(Finding::TraversalFailure {
                         path: crate::pattern::display_path(&path),
                         message: error.to_string(),
@@ -351,9 +349,7 @@ pub fn fix_profile(
         let rewritten = apply(&text, &mut edits);
 
         let _stage = crate::observation_span!("fix.test.mutate").entered();
-        if let Err(error) =
-            crate::observation::destination::write_project(root, &root.join(&path), rewritten)
-        {
+        if let Err(error) = write_project(root, &root.join(&path), &text, &rewritten) {
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),
@@ -397,7 +393,12 @@ fn fix_python_file(
                 .get(&(function.owner().to_owned(), function.function().to_owned()))
                 .is_some_and(|count| *count > 1);
             (
-                function.location().offset(),
+                function.location().offset()
+                    - text
+                        .get(..function.location().offset())
+                        .unwrap_or_default()
+                        .matches("\r\n")
+                        .count(),
                 function.function().to_owned(),
                 asset.standard_place_text(),
                 colliding,
@@ -405,7 +406,8 @@ fn fix_python_file(
         })
         .collect();
     let mut pending = None;
-    match crate::python::repair_source(text, &targets) {
+    let input = crate::fmt::lf_view(text);
+    match crate::python::repair_source(&input, &targets) {
         Ok((rewritten, statuses)) => {
             for (asset, status) in assets.iter().zip(statuses) {
                 match status {
@@ -418,7 +420,7 @@ fn fix_python_file(
                     }
                 }
             }
-            if rewritten != text {
+            if rewritten != input {
                 outcome.files_changed += 1;
                 pending = Some(rewritten);
             }
@@ -541,9 +543,7 @@ pub fn fix_todos(
         let rewritten = apply(&text, &mut edits);
 
         let _stage = crate::observation_span!("fix.todo.mutate").entered();
-        if let Err(error) =
-            crate::observation::destination::write_project(root, &root.join(&path), rewritten)
-        {
+        if let Err(error) = write_project(root, &root.join(&path), &text, &rewritten) {
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),
@@ -679,11 +679,10 @@ fn plan(asset: &CoveredAsset) -> Result<Option<(Repair, LineEdit)>, String> {
 
 /// Apply whole-line edits to a text, from the bottom up.
 ///
-/// Working upwards keeps every not-yet-applied edit's line number valid, and
-/// each edit borrows the terminator of the line it lands on, so a file with
-/// carriage returns keeps them.
+/// Work upwards in the LF view so later edits leave earlier line numbers valid.
 fn apply(text: &str, edits: &mut [LineEdit]) -> String {
-    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
+    let input = crate::fmt::lf_view(text);
+    let mut lines: Vec<_> = input.split_inclusive('\n').map(str::to_owned).collect();
 
     edits.sort_by(|left, right| {
         right
@@ -697,37 +696,15 @@ fn apply(text: &str, edits: &mut [LineEdit]) -> String {
 
         if edit.replace {
             if let Some(existing) = lines.get_mut(index) {
-                let terminator = terminator_of(existing);
-                *existing = format!("{}{terminator}", edit.text);
+                let ending = if existing.ends_with('\n') { "\n" } else { "" };
+                *existing = format!("{}{ending}", edit.text);
             }
-            continue;
-        }
-
-        let terminator = lines
-            .get(index)
-            .map_or("\n", |line| terminator_of(line))
-            .to_owned();
-        let terminator = if terminator.is_empty() {
-            "\n".to_owned()
         } else {
-            terminator
-        };
-
-        lines.insert(index.min(lines.len()), format!("{}{terminator}", edit.text));
+            lines.insert(index.min(lines.len()), format!("{}\n", edit.text));
+        }
     }
 
     lines.concat()
-}
-
-/// The line terminator a line carries, if any.
-fn terminator_of(line: &str) -> &str {
-    if line.ends_with("\r\n") {
-        "\r\n"
-    } else if line.ends_with('\n') {
-        "\n"
-    } else {
-        ""
-    }
 }
 
 #[cfg(test)]
@@ -954,6 +931,15 @@ mod tests {
             rewritten,
             "mod inner {\r\n    /// \u{b4}test:unit:covered\u{b4}\r\n    #[test]\r\n    fn covered() {}\r\n}\r\n"
         );
+        for last in ["\r\n", "\n"] {
+            let input = format!("/// A note.\r\n#[test]\r\nfn covered() {{}}{last}");
+            let (changed, _, _) = sweep(&input, false);
+            assert!(
+                changed.starts_with("/// A note.\r\n///\r\n/// "),
+                "{changed:?}"
+            );
+            assert!(changed.ends_with(&format!("#[test]\r\nfn covered() {{}}{last}")));
+        }
     }
 
     /// Every site in one file is swept in a single pass, each getting the

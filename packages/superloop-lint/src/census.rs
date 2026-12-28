@@ -63,36 +63,13 @@
 //! | [`reports_a_source_it_cannot_parse`] | census | A source that will not parse is refused with the parser's own explanation rather than read as a file containing no tests, so a broken file shrinks no census silently. |
 //! | [`computes_byte_offsets_from_lines_and_columns`] | census | A line and column convert back to a byte offset in the source, counting characters rather than bytes, so a position taken from a line carrying text outside ASCII still lands where that text actually begins. |
 
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, ExprLit, Item, ItemFn, Lit, Meta};
 
 use crate::finding::{Finding, Location};
-#[cfg(test)]
-use crate::plan::CorpusPlan;
 use crate::plan::ProfileSource;
-#[cfg(test)]
-use crate::workspace::Package;
-
-/// Directories of a package whose Rust sources the census reads.
-///
-/// The areas of ADR-T-015 live under exactly these two roots: the crate's own
-/// sources, and the package's integration test targets
-/// (ADR-T-015, The test label profile). That classification table is what
-/// fixes the pair — a unit test stands inline in a source, a crate test under
-/// the sources' own test directory, and an integration test in a target under
-/// the package's top-level test root, so the two roots cover all three areas and
-/// nothing else. Benchmark and example targets can carry test functions in
-/// principle; this workspace's carry none, and the table has no area for them,
-/// so they stay out of the census until a decision gives them one.
-///
-/// ´const:indexlinter:test-census-package-roots´ (ADR-T-018, The constant label profile)
-/// ´const:indexlinter:test-census-package-roots-form-xac563a2a´
-#[cfg(test)]
-pub const CENSUSED_DIRECTORIES: &[&str] = &["src", "tests"];
 
 /// One documentation comment, as the standard-place rule needs to see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,59 +253,6 @@ impl Census {
     }
 }
 
-/// Take the census of every package of a workspace.
-#[must_use]
-#[cfg(test)]
-pub fn take_census(
-    root: &Path,
-    packages: &[Package],
-    corpus: &CorpusPlan,
-) -> (Census, Vec<Finding>) {
-    let mut census = Census::default();
-    let mut findings = Vec::new();
-    let mut seen = BTreeSet::new();
-
-    for package in packages {
-        let mut paths: Vec<PathBuf> = corpus
-            .native_paths()
-            .iter()
-            .filter(|path| is_censused_source(package, path))
-            .cloned()
-            .collect();
-
-        paths.sort();
-
-        for path in paths {
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-
-            let text = match crate::observation::destination::read_text(root, &root.join(&path)) {
-                Ok(text) => text,
-                Err(error) => {
-                    findings.push(Finding::TraversalFailure {
-                        path: crate::pattern::display_path(&path),
-                        message: error.to_string(),
-                    });
-                    continue;
-                }
-            };
-
-            census.files_scanned += 1;
-
-            match scan_source(package.name(), &path, &text) {
-                Ok(tests) => census.tests.extend(tests),
-                Err(message) => findings.push(Finding::SourceParseFailure {
-                    path: crate::pattern::display_path(&path),
-                    message,
-                }),
-            }
-        }
-    }
-
-    (census, findings)
-}
-
 /// Take the test census from the execution plan's finite source projection.
 #[must_use]
 pub fn take_planned_census(root: &Path, sources: &[ProfileSource]) -> (Census, Vec<Finding>) {
@@ -344,9 +268,9 @@ pub fn take_planned_census_prepared(
     let mut census = Census::default();
     let mut findings = Vec::new();
 
-    for source in sources {
+    for (source, input) in sources.iter().zip(facts.inputs(root, sources)) {
         let path = source.path();
-        let text = match crate::observation::destination::read_text(root, &root.join(path)) {
+        let text = match input {
             Ok(text) => text,
             Err(error) => {
                 findings.push(Finding::TraversalFailure {
@@ -375,24 +299,6 @@ pub fn take_planned_census_prepared(
     (census, findings)
 }
 
-/// Whether a tracked path is one of a package's censused Rust sources.
-///
-/// The removal is asked of the whole path once rather than of each component of
-/// its parent in turn. The relation is over paths, so a path it reaches is gone
-/// whether the reason stands at the root of the tree or three directories down,
-/// and asking component by component was the shape a compiled list of bare names
-/// needed rather than one this question ever had.
-#[cfg(test)]
-fn is_censused_source(package: &Package, path: &Path) -> bool {
-    if path.extension().is_none_or(|extension| extension != "rs") {
-        return false;
-    }
-
-    CENSUSED_DIRECTORIES
-        .iter()
-        .any(|directory| path.starts_with(package.directory().join(directory)))
-}
-
 /// Take the census of one Rust source.
 ///
 /// # Errors
@@ -413,7 +319,13 @@ pub fn scan_source(package: &str, path: &Path, text: &str) -> Result<Vec<TestFun
             error.to_string()
         })?
     };
-    scan_parsed_source(package, path, text, &file)
+    scan_parsed_source(package, path, text, &file, None)
+}
+
+#[derive(Default)]
+pub struct MacroCounts {
+    pub attempts: u64,
+    pub failures: u64,
 }
 
 pub fn scan_parsed_source(
@@ -421,11 +333,20 @@ pub fn scan_parsed_source(
     path: &Path,
     text: &str,
     file: &syn::File,
+    mut batch: Option<&mut MacroCounts>,
 ) -> Result<Vec<TestFunction>, String> {
     let index = crate::finding::LineIndex::new(text);
     let mut tests = Vec::new();
 
-    walk_items(&file.items, package, path, text, &index, &mut tests)?;
+    walk_items(
+        &file.items,
+        package,
+        path,
+        text,
+        &index,
+        &mut tests,
+        &mut batch,
+    )?;
 
     Ok(tests)
 }
@@ -441,6 +362,7 @@ fn walk_items(
     text: &str,
     index: &crate::finding::LineIndex<'_>,
     tests: &mut Vec<TestFunction>,
+    batch: &mut Option<&mut MacroCounts>,
 ) -> Result<(), String> {
     for item in items {
         match item {
@@ -451,13 +373,18 @@ fn walk_items(
             }
             Item::Mod(module) => {
                 if let Some((_brace, inner)) = &module.content {
-                    walk_items(inner, package, path, text, index, tests)?;
+                    walk_items(inner, package, path, text, index, tests, batch)?;
                 }
             }
             Item::Macro(invocation)
                 if invocation.ident.is_none() && !invocation.mac.path.is_ident("macro_rules") =>
             {
-                let parsed = {
+                let parsed = if let Some(counts) = batch {
+                    let result = crate::macro_carrier::invocation(invocation.mac.tokens.clone());
+                    counts.attempts += u64::from(!matches!(&result, Ok(None)));
+                    counts.failures += u64::from(result.is_err());
+                    result?
+                } else {
                     use crate::observation::{WorkCounter as Counter, add_work};
                     let _stage = crate::observation_span!("reader.rust").entered();
                     let parsed = crate::macro_carrier::invocation(invocation.mac.tokens.clone());
@@ -471,7 +398,7 @@ fn walk_items(
                     })?
                 };
                 if let Some(file) = parsed {
-                    walk_items(&file.items, package, path, text, index, tests)?;
+                    walk_items(&file.items, package, path, text, index, tests, batch)?;
                 }
             }
             _ => {}
@@ -632,55 +559,14 @@ fn indent_of(text: &str, starts: &[usize], line: usize) -> String {
         .collect()
 }
 
-/// Walk a directory, gathering Rust sources relative to the root.
-#[cfg(test)]
-pub fn collect_rust_sources(corpus: &CorpusPlan, relative: &Path, sources: &mut Vec<PathBuf>) {
-    sources.extend(
-        corpus
-            .native_paths()
-            .iter()
-            .filter(|path| path.starts_with(relative))
-            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
-            .cloned(),
-    );
-}
-
-#[cfg(test)]
-pub fn retiring_source_rows(packages: &[Package], corpus: &CorpusPlan) -> Vec<(String, PathBuf)> {
-    let mut rows = Vec::new();
-    let mut seen = BTreeSet::new();
-
-    for package in packages {
-        let mut paths: Vec<_> = corpus
-            .native_paths()
-            .iter()
-            .filter(|path| is_censused_source(package, path))
-            .cloned()
-            .collect();
-        paths.sort();
-
-        rows.extend(
-            paths
-                .into_iter()
-                .filter(|path| seen.insert(path.clone()))
-                .map(|path| (package.name().to_owned(), path)),
-        );
-    }
-
-    rows
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use tempfile::TempDir;
 
-    use super::{byte_offset, line_starts, scan_source, take_census};
+    use super::{byte_offset, line_starts, scan_source, take_planned_census};
     use crate::finding::Finding;
-    use crate::plan::CorpusPlan;
-    use crate::universe::UniverseKind;
-    use crate::workspace::Package;
 
     fn scan(text: &str) -> Vec<super::TestFunction> {
         scan_source("example-demo", Path::new("src/demo.rs"), text).expect("a Rust source")
@@ -779,14 +665,32 @@ mod tests {
         std::fs::write(sources.join("untracked.rs"), "#[test]\nfn untracked() {}\n")
             .expect("the untracked source");
 
+        std::fs::write(
+            root.path().join("package/Cargo.toml"),
+            "[package]\nname = \"example-demo\"\n",
+        )
+        .expect("manifest");
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"package\"]\n",
+        )
+        .expect("workspace");
         crate::test_support::track_paths(
             root.path(),
-            &[Path::new("package/src/tracked.rs").to_path_buf()],
+            &[
+                Path::new("package/src/tracked.rs").to_path_buf(),
+                Path::new("Cargo.toml").to_path_buf(),
+                Path::new("package/Cargo.toml").to_path_buf(),
+            ],
         );
-
-        let packages = [Package::new("example-demo", "package")];
-        let corpus = CorpusPlan::compile(root.path(), UniverseKind::GitTracked, &[]);
-        let (census, findings) = take_census(root.path(), &packages, &corpus);
+        let plan = crate::plan::ExecutionPlan::compile(
+            root.path(),
+            crate::snapshot::Configuration::Present(Box::new(
+                crate::test_support::projection_snapshot(),
+            )),
+        )
+        .expect("plan");
+        let (census, findings) = take_planned_census(root.path(), plan.profiles().sources());
         let names: Vec<&str> = census
             .tests()
             .iter()
@@ -887,9 +791,15 @@ mod tests {
         std::fs::write(sources.join("present.rs"), "#[test]\nfn present() {}\n")
             .expect("the source");
 
-        let packages = [Package::new("example-demo", "package")];
-        let corpus = CorpusPlan::compile(root.path(), UniverseKind::GitTracked, &[]);
-        let (census, findings) = take_census(root.path(), &packages, &corpus);
+        let plan = crate::plan::ExecutionPlan::compile(
+            root.path(),
+            crate::snapshot::Configuration::Present(Box::new(
+                crate::test_support::projection_snapshot(),
+            )),
+        )
+        .expect("plan");
+        let corpus = plan.topology().corpus();
+        let (census, findings) = take_planned_census(root.path(), plan.profiles().sources());
         let root_display = root.path().display().to_string();
 
         assert!(census.tests().is_empty(), "a refused census covers nothing");

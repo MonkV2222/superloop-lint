@@ -334,7 +334,7 @@ fn observe(
                 return observation;
             };
             let report =
-                report.get_or_insert_with(|| crate::application::check_with_plan(execution));
+                report.get_or_insert_with(|| crate::application::check::evaluate(execution, 1));
             for reported in &report.findings {
                 let finding = &reported.finding;
                 if reported.read_policy.is_none() && prevents_comparison(&route, finding) {
@@ -1549,25 +1549,6 @@ pub fn lower(
     lowered
 }
 
-fn lower_planned(plan: ControlWritePlan<'_>) -> BTreeMap<Pair, Rows> {
-    let snapshot = plan.snapshot();
-    let mut lowered = snapshot.lists().clone();
-    let mut report = None;
-
-    for (pair, rows) in &mut lowered {
-        let observation = observe(plan.root(), pair, plan.observation(pair), &mut report);
-        for reason in &observation.explanations {
-            tracing::warn!(owner = %pair.owner, policy = %pair.policy, reason = %reason, "list lowering observation");
-        }
-        if !observation.complete {
-            continue;
-        }
-        lower_rows(rows, &observation.rows);
-    }
-
-    lowered
-}
-
 fn lower_rows(rows: &mut Rows, observed: &BTreeMap<Identity, u64>) {
     match rows {
         Rows::PathCounts(rows) => {
@@ -1602,60 +1583,9 @@ fn replace_atomically(root: &Path, path: &Path, bytes: &[u8]) -> std::io::Result
     crate::observation::destination::project_path(root, path)?;
     let staging = path.with_extension("linter-staging");
 
-    crate::observation::destination::write_project(root, &staging, bytes)?;
+    crate::observation::destination::project_path(root, &staging)?;
+    crate::observation::destination::write(&staging, bytes)?;
     std::fs::rename(&staging, path)
-}
-
-/// Lower the declared lists in place, answering whether the file moved.
-///
-/// This is the declared half of the lowering write. The Markdown registers keep
-/// their own writer, because a view and the declaration it renders are two
-/// artifacts and the campaign still reads both; what this adds is that a wave
-/// which has earned a lower ceiling records it in the declaration as well.
-///
-/// A tree with no declaration has nothing to lower and is not a failure.
-/// Incomplete observation reasons are emitted as structured warning diagnostics.
-///
-/// # Errors
-///
-/// Returns read or replacement errors, or refuses malformed rendered TOML.
-///
-pub fn lower_lists(plan: &ExecutionPlan) -> std::io::Result<bool> {
-    lower_lists_with_plan(plan.control_write())
-}
-
-/// Lower the declared list file through its typed control write subplan.
-///
-/// # Errors
-///
-/// Returns read or replacement errors, or refuses malformed rendered TOML.
-pub fn lower_lists_with_plan(plan: ControlWritePlan<'_>) -> std::io::Result<bool> {
-    let snapshot = plan.snapshot();
-
-    let root = plan.root();
-    let path = root.join(DIRECTORY).join(LISTS_FILE);
-    let held = crate::observation::destination::read_text(root, &path)?;
-    let rendered = rewrite_lists(
-        snapshot,
-        held.as_bytes(),
-        &snapshot.list_keys(),
-        &lower_planned(plan),
-    )
-    .map_err(std::io::Error::other)?;
-
-    if held == rendered {
-        return Ok(false);
-    }
-
-    toml::from_str::<toml::Table>(&rendered).map_err(|error| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("refusing invalid rendered lists: {error}"),
-        )
-    })?;
-    replace_atomically(root, &path, rendered.as_bytes())?;
-
-    Ok(true)
 }
 
 /// Direction selected by a generated maintenance invocation.
@@ -2051,12 +1981,6 @@ pub fn maintain_generated_with_plan(
                 return refused(message, crate::observation::FailureClass::Verification);
             }
         };
-        if let Err(error) = toml::from_str::<toml::Table>(&rendered) {
-            return refused(
-                format!("refusing invalid rendered lists: {error}"),
-                crate::observation::FailureClass::Verification,
-            );
-        }
         let path = root.join(DIRECTORY).join(LISTS_FILE);
         if let Err(error) = replace_atomically(root, &path, rendered.as_bytes()) {
             return refused(
@@ -2110,13 +2034,30 @@ pub fn maintain_generated_with_plan(
     Control::Completed { bytes, failures }
 }
 
-fn rewrite_lists(
+/// Render the active tables while retaining deferred declarations.
+///
+/// # Errors
+/// Returns an error for malformed input, conflicting edits or invalid output.
+pub fn rewrite_lists(
     snapshot: &Snapshot,
     bytes: &[u8],
     pairs: &[Pair],
     lists: &BTreeMap<Pair, Rows>,
 ) -> Result<String, String> {
-    let held = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let original = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let input = crate::fmt::lf_view(original);
+    let proposed = replace_tables(snapshot, &input, pairs, lists)?;
+    toml::from_str::<toml::Table>(&proposed)
+        .map_err(|error| format!("refusing invalid rendered lists: {error}"))?;
+    Ok(crate::observation::destination::render(original, &proposed))
+}
+
+fn replace_tables(
+    snapshot: &Snapshot,
+    held: &str,
+    pairs: &[Pair],
+    lists: &BTreeMap<Pair, Rows>,
+) -> Result<String, String> {
     if snapshot.deferred_policies().is_empty() {
         return Ok(format!(
             "{}{}",

@@ -26,10 +26,10 @@
 //! | [`admits_one_non_text_path_into_the_corpus`] | plan | A path is the bytes version control recorded, and the grammar decides those bytes. The corpus therefore retains a non-text path instead of turning the path away, with its native form for content readers wherever the platform has one. |
 //! | [`bounds_selection_by_owner_before_subtracting_exclusions`] | plan | Generic selection begins inside one owner share, admits by the inclusion union, and subtracts the exclusion union. |
 //! | [`detects_prefix_overlap_only_over_shared_membership`] | plan | Prefix domains overlap only where both their recognizers and resolved source memberships intersect. |
-//! | [`plan_universe_matches_the_current_git_constructor`] | plan | The plan's git-tracked materialization agrees path-for-path and finding-for-finding with the constructor it will replace. |
-//! | [`plan_ignore_union_matches_the_current_constructor`] | plan | The plan's ignored and participating sets agree with the resolver it replaces, while the plan additionally retains per-row reach. |
-//! | [`plan_partition_matches_the_current_constructor`] | plan | The plan's partition counts, findings, and attribution agree with the constructor it will replace. |
-//! | [`plan_workspace_matches_the_current_constructor`] | plan | The plan's generic workspace discovery preserves the package identities, crate-name ordering, and traversal findings of the constructor it replaces. |
+//! | [`reads_the_tracked_corpus`] | plan | The tracked corpus contains the staged source. |
+//! | [`removes_the_declared_draft`] | plan | Only the declared draft leaves the corpus. |
+//! | [`attributes_the_matching_path`] | plan | One partition row accounts for the matching file and attributes it to its owner. |
+//! | [`orders_members_and_reports_a_missing_manifest`] | plan | Workspace members sort by crate name and a missing member has a finding. |
 //! | [`keeps_literal_workspace_members_unchanged`] | plan | A literal workspace member still reads exactly the directory it names, preserving the behavior from before glob expansion. |
 //! | [`expands_workspace_member_globs_in_path_order`] | plan | A member glob expands to manifest-bearing directories in deterministic lexicographic path order. |
 //! | [`matches_one_character_in_workspace_member_globs`] | plan | The `?` member glob matches exactly one character within one component, never an empty string or multiple characters. |
@@ -37,12 +37,12 @@
 //! | [`deduplicates_literal_and_glob_workspace_members`] | plan | A member selected by both a literal and a glob joins the owner partition once, without reading or reporting its manifest twice. |
 //! | [`skips_globbed_directories_without_manifests`] | plan | A directory whose name matches a glob but which carries no `Cargo.toml` is skipped while manifest-bearing matches still join the workspace. |
 //! | [`keeps_unsupported_member_glob_syntax_literal`] | plan | Bracket and brace forms keep literal treatment even when their entries also contain supported metacharacters. |
-//! | [`plan_publications_match_the_current_constructor`] | plan | The plan carries a fictional declaration's publication rows and every derived projection exactly as the constructor it replaces did. |
-//! | [`plan_dependencies_match_the_current_constructor`] | plan | Compiled dependency templates preserve the retiring verifier's exact findings, while their stored schedule places declared prerequisites before the pairs that require them. |
-//! | [`label_plan_matches_the_current_carrier_and_observations`] | plan | The activated-owner label projection agrees source-for-source and observation-for-observation with the retiring carrier under declared ownership: DEMO names the owner even though the crate is example-demo. |
-//! | [`profile_plan_matches_the_current_census_sources_and_observations`] | plan | The finite test, to-do, constant, commentary, and matrix projections agree row-for-row with the analyzer-owned source walks they replace. |
-//! | [`content_plan_matches_the_three_current_policy_selections`] | plan | SPDX constitutive inclusion and the interchange and file-path diagnostic glosses preserve every governed row, selection finding, and named exclusion. |
-//! | [`migration_and_publication_runs_match_the_current_programs`] | plan | Burn surfaces, ratchet rows, census observations, publication rows, assembled bytes, and assembly findings agree with the retiring paths. |
+//! | [`projects_the_declared_publication`] | plan | A publication keeps the manifest directory, owner and emitted target together. |
+//! | [`orders_prerequisites_before_dependants`] | plan | A citation requires the target policy and prerequisites run before their dependants. |
+//! | [`reads_activated_prose_in_path_order`] | plan | DEMO owns the ordered prose sources and the citation in its guide resolves. |
+//! | [`projects_the_owner_and_package_of_the_rust_source`] | plan | One package source supplies the test, notice, constant and matrix folder. |
+//! | [`selects_content_for_each_policy`] | plan | The three selections retain their own governed rows, omissions and named exclusions. |
+//! | [`counts_the_declared_family_and_assembles_the_parts`] | plan | The declared ceiling covers one occurrence and the manifest determines the published bytes. |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -916,7 +916,7 @@ pub struct PartitionPlan {
 }
 
 impl PartitionPlan {
-    fn compile(rows: &[OwnerRow], corpus: &CorpusPlan) -> Self {
+    pub(crate) fn compile(rows: &[OwnerRow], corpus: &CorpusPlan) -> Self {
         let mut counts = PartitionCounts {
             universe: corpus.base.len(),
             excluded: corpus.ignored.len(),
@@ -1241,10 +1241,8 @@ impl WorkspacePlan {
         }
         directories.retain(|directory| {
             let path = directory.join("Cargo.toml");
-            match crate::observation::destination::read_path(root, &root.join(&path))
-                .and_then(std::fs::metadata)
-            {
-                Ok(meta) => meta.is_file(),
+            match crate::observation::destination::read_file(root, &root.join(&path)) {
+                Ok(_) => true,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                 Err(error) => {
                     failed(&path, error);
@@ -1599,7 +1597,7 @@ pub struct ProfileSource {
 }
 
 impl ProfileSource {
-    fn new(package: &Package, path: PathBuf) -> Self {
+    pub(crate) fn new(package: &Package, path: PathBuf) -> Self {
         Self {
             package: package.name().to_owned(),
             owner: package.name().to_owned(),
@@ -1880,8 +1878,6 @@ impl AssemblyRun {
 /// Publication rows with their derived targets and containment defects.
 #[derive(Debug)]
 pub struct PublicationPlan {
-    #[cfg(test)]
-    publications: Publications,
     runs: Vec<AssemblyRun>,
     assemblies: Vec<Assembly>,
     generated_targets: Vec<PathBuf>,
@@ -1908,20 +1904,11 @@ impl PublicationPlan {
         let defects = publications.defects();
 
         Self {
-            #[cfg(test)]
-            publications,
             runs,
             assemblies,
             generated_targets,
             defects,
         }
-    }
-
-    /// The decoded publication programme input.
-    #[must_use]
-    #[cfg(test)]
-    pub const fn publications(&self) -> &Publications {
-        &self.publications
     }
 
     /// Typed publication runs in declaration order.
@@ -1976,7 +1963,7 @@ impl DependencyPlan {
         Self::from_parts(snapshot.policies(), Some(snapshot.root_owner()))
     }
 
-    fn from_parts(pairs: &[Pair], root_owner: Option<&str>) -> Self {
+    pub(crate) fn from_parts(pairs: &[Pair], root_owner: Option<&str>) -> Self {
         let mut requirements = Vec::new();
 
         for pair in pairs {
@@ -2397,18 +2384,16 @@ fn byte_path(path: &Path) -> Result<BytePath, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use petgraph::visit::EdgeRef as _;
     use tempfile::TempDir;
 
     use super::{
         CorpusPlan, DependencyPlan, ExecutionPlan, PartitionPlan, PathParticipation,
         PublicationPlan, TopologyPlan, WorkspacePlan, tracked_records,
     };
-    use crate::assembly::Publications;
     use crate::code::CodeSurface;
     use crate::declaration::AbnfPattern;
     use crate::depend::CitedEdge;
@@ -2515,15 +2500,6 @@ mod tests {
             name,
             AbnfPattern::parse(pattern).expect("a compiling fixture pattern"),
         )
-    }
-
-    fn retiring_ignore(
-        base: &[BytePath],
-        ignore: &[IgnoreRow],
-    ) -> (BTreeSet<BytePath>, BTreeSet<BytePath>) {
-        base.iter()
-            .cloned()
-            .partition(|path| ignore.iter().any(|row| row.matches(path)))
     }
 
     fn owner(name: &str, owner: &str, pattern: &str) -> OwnerRow {
@@ -2736,15 +2712,7 @@ mod tests {
             .subscription(crate::subscribe::TEST_MATRICES_POLICY);
         let (folders, findings) =
             crate::matrix::planned_folders(plan.profiles().sources(), None, &subscription);
-        let (legacy, legacy_findings) = crate::matrix::folders(
-            plan.workspace().packages(),
-            None,
-            plan.topology().corpus(),
-            &subscription,
-        );
         assert!(findings.is_empty(), "{findings:?}");
-        assert_eq!(folders, legacy);
-        assert_eq!(findings, legacy_findings);
         assert!(
             folders
                 .iter()
@@ -3110,53 +3078,53 @@ mod tests {
         ));
     }
 
-    /// The plan's git-tracked materialization agrees path-for-path and
-    /// finding-for-finding with the constructor it will replace.
+    /// The tracked corpus contains the staged source.
     ///
-    /// ´claim:plan:git-universe-agrees-with-retiring-constructor´
-    /// ´test:unit:plan-universe-matches-the-current-git-constructor´
+    /// ´claim:plan:reads-the-tracked-corpus´
+    /// ´test:unit:reads-the-tracked-corpus´
     #[test]
-    fn plan_universe_matches_the_current_git_constructor() {
+    fn reads_the_tracked_corpus() {
         let root = TempDir::new().expect("temporary root");
         fs::write(root.path().join("tracked.md"), "tracked").expect("write tracked source");
         crate::test_support::track_paths(root.path(), &[Path::new("tracked.md").to_path_buf()]);
 
-        let legacy = [path("tracked.md")];
         let planned = CorpusPlan::compile(root.path(), UniverseKind::GitTracked, &[]);
 
-        assert_eq!(planned.base(), legacy);
+        assert_eq!(planned.base(), &[path("tracked.md")]);
         assert!(
             planned.findings().is_empty(),
             "the fixture repository is readable"
         );
     }
 
-    /// The plan's ignored and participating sets agree with the resolver it
-    /// replaces, while the plan additionally retains per-row reach.
+    /// Only the declared draft leaves the corpus.
     ///
-    /// ´claim:plan:ignore-union-agrees-with-retiring-constructor´
-    /// ´test:unit:plan-ignore-union-matches-the-current-constructor´
+    /// ´claim:plan:removes-the-declared-draft´
+    /// ´test:unit:removes-the-declared-draft´
     #[test]
-    fn plan_ignore_union_matches_the_current_constructor() {
+    fn removes_the_declared_draft() {
         let root = TempDir::new().expect("temporary root");
         fs::create_dir(root.path().join("quarry")).expect("fixture tree");
         fs::write(root.path().join("quarry/kept.md"), "kept").expect("kept source");
         fs::write(root.path().join("quarry/draft.md"), "draft").expect("ignored source");
         let ignore = [row("draft", r#"%s"quarry/draft.md""#)];
         let planned = CorpusPlan::compile(root.path(), UniverseKind::AsWritten, &ignore);
-        let (retiring_ignored, retiring_participating) = retiring_ignore(planned.base(), &ignore);
-
-        assert_eq!(planned.ignored(), &retiring_ignored);
-        assert_eq!(planned.participating(), &retiring_participating);
+        assert_eq!(
+            planned.ignored(),
+            &BTreeSet::from([path("quarry/draft.md")])
+        );
+        assert_eq!(
+            planned.participating(),
+            &BTreeSet::from([path("quarry/kept.md")])
+        );
     }
 
-    /// The plan's partition counts, findings, and attribution agree with the
-    /// constructor it will replace.
+    /// One partition row accounts for the matching file and attributes it to its owner.
     ///
-    /// ´claim:plan:partition-agrees-with-retiring-constructor´
-    /// ´test:unit:plan-partition-matches-the-current-constructor´
+    /// ´claim:plan:attributes-the-matching-path´
+    /// ´test:unit:attributes-the-matching-path´
     #[test]
-    fn plan_partition_matches_the_current_constructor() {
+    fn attributes_the_matching_path() {
         let root = TempDir::new().expect("temporary root");
         fs::create_dir(root.path().join("quarry")).expect("create fixture tree");
         fs::write(root.path().join("quarry/slate.md"), "slate").expect("write slate");
@@ -3164,28 +3132,17 @@ mod tests {
         let corpus = CorpusPlan::compile(root.path(), UniverseKind::AsWritten, &[]);
         let rows = vec![owner("quarry", "QUARRY", r#"%s"quarry" [ "/" *VCHAR ]"#)];
         let planned = PartitionPlan::compile(&rows, &corpus);
-        let fixture = crate::test_support::snapshot_with_partition(&rows);
-        let (legacy_counts, legacy_findings) =
-            crate::partition::retiring_verify(&fixture, corpus.base());
-        let legacy_attribution = crate::partition::retiring_attribution(&fixture, corpus.base());
-        let legacy_owned: BTreeMap<BytePath, String> = legacy_attribution
-            .into_iter()
-            .map(|(path, owner)| (path.clone(), owner.to_owned()))
-            .collect();
-
-        assert_eq!(planned.counts(), &legacy_counts);
-        assert_eq!(planned.findings(), legacy_findings);
-        assert_eq!(planned.attribution(), &legacy_owned);
+        assert_eq!(planned.counts().accounted, 1);
+        assert_eq!(planned.findings(), &[]);
+        assert_eq!(planned.owner(&path("quarry/slate.md")), Some("QUARRY"));
     }
 
-    /// The plan's generic workspace discovery preserves the package identities,
-    /// crate-name ordering, and traversal findings of the constructor it
-    /// replaces.
+    /// Workspace members sort by crate name and a missing member has a finding.
     ///
-    /// ´claim:plan:workspace-agrees-with-retiring-constructor´
-    /// ´test:unit:plan-workspace-matches-the-current-constructor´
+    /// ´claim:plan:orders-members-and-reports-a-missing-manifest´
+    /// ´test:unit:orders-members-and-reports-a-missing-manifest´
     #[test]
-    fn plan_workspace_matches_the_current_constructor() {
+    fn orders_members_and_reports_a_missing_manifest() {
         let root = TempDir::new().expect("temporary root");
         fs::create_dir_all(root.path().join("packages/alpha")).expect("create fixture package");
         fs::write(
@@ -3199,12 +3156,21 @@ mod tests {
         )
         .expect("write member manifest");
 
-        let (legacy_packages, legacy_findings) =
-            crate::workspace::retiring_read_workspace(root.path());
         let planned = WorkspacePlan::compile(root.path());
-
-        assert_eq!(planned.packages(), legacy_packages);
-        assert_eq!(planned.findings(), legacy_findings);
+        assert_eq!(
+            planned
+                .packages()
+                .iter()
+                .map(crate::workspace::Package::name)
+                .collect::<Vec<_>>(),
+            ["example-alpha", "example-root"]
+        );
+        assert_eq!(planned.findings().len(), 1);
+        assert!(
+            planned.findings()[0]
+                .to_string()
+                .contains("packages/absent")
+        );
     }
 
     /// A literal workspace member still reads exactly the directory it names,
@@ -3410,37 +3376,40 @@ mod tests {
         );
     }
 
-    /// The plan carries a fictional declaration's publication rows and every
-    /// derived projection exactly as the constructor it replaces did.
+    /// A publication keeps the manifest directory, owner and emitted target together.
     ///
-    /// ´claim:plan:publications-agree-with-retiring-constructor´
-    /// ´test:unit:plan-publications-match-the-current-constructor´
+    /// # Panics
+    /// Panics if the fixture fails to declare one publication.
+    ///
+    /// ´claim:plan:projects-the-declared-publication´
+    /// ´test:unit:projects-the-declared-publication´
     #[test]
-    fn plan_publications_match_the_current_constructor() {
+    fn projects_the_declared_publication() {
         let fixture = execution_fixture();
         let root = fixture.path();
         let configured = crate::snapshot::configuration(root);
         let crate::snapshot::Configuration::Present(snapshot) = configured else {
             panic!("the fictional declaration loads")
         };
-        let legacy = crate::assembly::retiring_index_publications(&snapshot);
-        let legacy_assemblies = crate::assembly::retiring_index_assemblies(&snapshot);
         let planned = PublicationPlan::compile(&snapshot);
-
-        assert_eq!(planned.publications(), &legacy);
-        assert_eq!(planned.assemblies(), legacy_assemblies);
-        assert_eq!(planned.generated_targets(), legacy.generated_targets());
-        assert_eq!(planned.defects(), legacy.defects());
+        let target = Path::new("packages/demo/docs/spec.md");
+        let [run] = planned.runs() else {
+            panic!("one declared publication")
+        };
+        assert_eq!(run.owner(), "DEMO");
+        assert_eq!(run.assembly().parts(), Path::new("packages/demo/docs/spec"));
+        assert_eq!(run.assembly().target(), target);
+        assert_eq!(planned.assemblies(), std::slice::from_ref(run.assembly()));
+        assert_eq!(planned.generated_targets(), &[target.to_path_buf()]);
+        assert_eq!(planned.defects(), &[]);
     }
 
-    /// Compiled dependency templates preserve the retiring verifier's exact
-    /// findings, while their stored schedule places declared prerequisites
-    /// before the pairs that require them.
+    /// A citation requires the target policy and prerequisites run before their dependants.
     ///
-    /// ´claim:plan:dependencies-agree-with-retiring-constructor´
-    /// ´test:unit:plan-dependencies-match-the-current-constructor´
+    /// ´claim:plan:orders-prerequisites-before-dependants´
+    /// ´test:unit:orders-prerequisites-before-dependants´
     #[test]
-    fn plan_dependencies_match_the_current_constructor() {
+    fn orders_prerequisites_before_dependants() {
         let pairs = vec![
             Pair::singleton("PROJECTB", "labels.citations-imported-resolve"),
             Pair::singleton("PROJECTB", "labels.citations-import-form"),
@@ -3453,9 +3422,11 @@ mod tests {
         }];
         let planned = DependencyPlan::from_parts(&pairs, Some("PROJECTA"));
 
-        assert_eq!(
-            planned.verify(&citations),
-            crate::depend::retiring_verify(&pairs, &citations, Some("PROJECTA"))
+        let findings = planned.verify(&citations);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.to_string().contains("PROJECTD"))
         );
 
         let closed = vec![
@@ -3476,16 +3447,35 @@ mod tests {
         assert!(position("labels.mints-unique") < position("labels.citations-local-resolve"));
     }
 
-    /// The activated-owner label projection agrees source-for-source and
-    /// observation-for-observation with the retiring carrier under declared
-    /// ownership: DEMO names the owner even though the crate is example-demo.
+    /// DEMO owns the ordered prose sources and the citation in its guide resolves.
     ///
-    /// ´claim:plan:label-run-agrees-with-retiring-carrier´
-    /// ´test:unit:label-plan-matches-the-current-carrier-and-observations´
+    /// # Panics
+    /// Panics if the fixture or its reference graph cannot be read.
+    ///
+    /// ´claim:plan:reads-activated-prose-in-path-order´
+    /// ´test:unit:reads-activated-prose-in-path-order´
     #[test]
-    fn label_plan_matches_the_current_carrier_and_observations() {
+    fn reads_activated_prose_in_path_order() {
         let fixture = execution_fixture();
         let root = fixture.path();
+        write_fixture(root, "docs/inactive.md", "Unowned prose.");
+        write_fixture(root, "packages/demo/src/deep/README.md", "A nested readme.");
+        write_fixture(
+            root,
+            "packages/demo/src/deep/detail.MD",
+            "A nested document.",
+        );
+        write_fixture(root, "packages/demo/docs/draft.md", "Ignored draft.");
+        write_fixture(root, "packages/demo/docs/guide.txt", "Plain text.");
+        write_fixture(
+            root,
+            ".linter/shape.toml",
+            &FIXTURE_SHAPE.replace(
+                "ignore = []",
+                r#"ignore = [{ name = "draft", pattern = '%s"packages/demo/docs/draft.md"' }]"#,
+            ),
+        );
+        crate::test_support::track_all(root);
         let configured = crate::snapshot::configuration(root);
         assert!(
             configured.refusals().is_empty(),
@@ -3493,64 +3483,63 @@ mod tests {
         );
         let plan = ExecutionPlan::compile(root, configured)
             .expect("the fictional execution plan compiles");
-        let legacy_adoption = crate::application::adopted(plan.workspace().packages(), &plan);
-        let (legacy_sources, legacy_findings) =
-            crate::carrier::index_carrier(root, plan.topology().corpus()).read();
-        let (planned_sources, planned_findings) = plan.labels().read(root);
-
-        let source_rows = |sources: &[crate::carrier::Source]| {
-            sources
-                .iter()
-                .map(|source| (source.path().to_path_buf(), source.text().to_owned()))
-                .collect::<Vec<_>>()
-        };
-
-        assert_eq!(source_rows(&planned_sources), source_rows(&legacy_sources));
-        assert_eq!(planned_findings, legacy_findings);
-
-        let legacy =
-            crate::engine::analyze(&legacy_adoption, &legacy_sources, &CodeSurface::default());
-        let planned = crate::engine::analyze(
-            plan.labels().adoption(),
-            &planned_sources,
-            &CodeSurface::default(),
+        assert_eq!(plan.topology().corpus().ignored_by().get("draft"), Some(&1));
+        assert_eq!(
+            plan.topology().partition().owner(&path("docs/inactive.md")),
+            None
         );
-
-        assert_eq!(planned.findings(), legacy.findings());
-        let planned_nodes: Vec<_> = planned.graph().node_weights().cloned().collect();
-        let legacy_nodes: Vec<_> = legacy.graph().node_weights().cloned().collect();
-        let planned_edges: Vec<_> = planned
+        let (sources, findings) = plan.labels().read(root);
+        assert!(findings.is_empty(), "{findings:?}");
+        let paths = sources
+            .iter()
+            .map(crate::carrier::Source::path)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            [
+                Path::new("packages/demo/docs/guide.md"),
+                Path::new("packages/demo/docs/spec.md"),
+                Path::new("packages/demo/docs/spec/010-guide.md"),
+                Path::new("packages/demo/docs/spec/assembly.md"),
+                Path::new("packages/demo/src/deep/README.md"),
+                Path::new("packages/demo/src/deep/detail.MD"),
+            ]
+        );
+        assert_eq!(plan.labels().adoption().owner_of(paths[0]).as_str(), "DEMO");
+        assert!(sources[0].text().contains("The quarry guide stands alone"));
+        let analysis =
+            crate::engine::analyze(plan.labels().adoption(), &sources, &CodeSurface::default());
+        assert_eq!(analysis.findings(), &[]);
+        assert_eq!(analysis.sources_scanned(), 5);
+        assert_eq!(analysis.mints(), 1);
+        assert_eq!(analysis.citations_resolved(), 1);
+        assert_eq!(analysis.derived_mints(), 0);
+        assert_eq!(analysis.code_mints(), 0);
+        assert_eq!(analysis.heads_validated(), 1);
+        assert_eq!(analysis.graph().node_count(), 1);
+        assert_eq!(analysis.graph().edge_count(), 1);
+        let edge = analysis
             .graph()
-            .edge_references()
-            .map(|edge| {
-                (
-                    edge.source().index(),
-                    edge.target().index(),
-                    edge.weight().clone(),
-                )
-            })
-            .collect();
-        let legacy_edges: Vec<_> = legacy
+            .edge_indices()
+            .next()
+            .expect("guide citation");
+        let (head, target) = analysis
             .graph()
-            .edge_references()
-            .map(|edge| {
-                (
-                    edge.source().index(),
-                    edge.target().index(),
-                    edge.weight().clone(),
-                )
-            })
-            .collect();
+            .edge_endpoints(edge)
+            .expect("two endpoints");
+        assert_eq!(head, target);
+        assert_eq!(analysis.imports(), []);
 
-        assert_eq!(planned_nodes, legacy_nodes);
-        assert_eq!(planned_edges, legacy_edges);
-        assert_eq!(planned.imports(), legacy.imports());
-        assert_eq!(planned.sources_scanned(), legacy.sources_scanned());
-        assert_eq!(planned.mints(), legacy.mints());
-        assert_eq!(planned.derived_mints(), legacy.derived_mints());
-        assert_eq!(planned.code_mints(), legacy.code_mints());
-        assert_eq!(planned.citations_resolved(), legacy.citations_resolved());
-        assert_eq!(planned.heads_validated(), legacy.heads_validated());
+        let empty = TempDir::new().expect("absent corpus root");
+        let missing = empty.path().join("gone");
+        let corpus = CorpusPlan::compile(&missing, UniverseKind::AsWritten, &[]);
+        assert!(matches!(
+            corpus.findings(),
+            [Finding::TraversalFailure { .. }]
+        ));
+        let (sources, failures) = plan.labels().read(&missing);
+        assert!(sources.is_empty(), "absent inputs: {sources:?}");
+        assert_eq!(failures.len(), paths.len());
     }
 
     fn verify_nested_test_package() {
@@ -3565,33 +3554,52 @@ mod tests {
         write_package(root, "src/tools", "tools");
         write_fixture(root, "src/tools/src/lib.rs", "");
         write_fixture(root, "tests/helper/src/lib.rs", "");
+        write_fixture(root, "src/tests/profile.rs", "");
+        write_fixture(root, "examples/demo.rs", "");
+        write_fixture(root, "src/ignored.rs", "");
+        write_fixture(
+            root,
+            ".linter/shape.toml",
+            &FIXTURE_SHAPE.replace(
+                "ignore = []",
+                r#"ignore = [{ name = "ignored", pattern = '%s"src/ignored.rs"' }]"#,
+            ),
+        );
         crate::test_support::track_all(root);
         let plan =
             ExecutionPlan::compile(root, crate::snapshot::configuration(root)).expect("plan");
-        let nested = plan
-            .profiles()
-            .sources()
-            .iter()
-            .find(|row| row.path() == Path::new("tests/helper/src/lib.rs"))
-            .expect("nested test");
-        assert_eq!(nested.package_directory(), Path::new("tests/helper"));
-        let constants: Vec<_> = plan
-            .profiles()
-            .constant_sources()
-            .iter()
-            .filter(|row| row.path() == Path::new("src/tools/src/lib.rs"))
-            .map(super::ProfileSource::package)
-            .collect();
-        assert_eq!(constants, ["tools"]);
+        let paths = |sources: &[super::ProfileSource]| {
+            sources
+                .iter()
+                .map(|row| (row.package().to_owned(), row.path().to_path_buf()))
+                .collect::<Vec<_>>()
+        };
+        let tools = ("tools".to_owned(), PathBuf::from("src/tools/src/lib.rs"));
+        let helper = ("zzz".to_owned(), PathBuf::from("tests/helper/src/lib.rs"));
+        assert_eq!(
+            paths(plan.profiles().sources()),
+            [
+                ("aaa".to_owned(), PathBuf::from("src/tests/profile.rs")),
+                tools.clone(),
+                helper.clone()
+            ]
+        );
+        assert_eq!(paths(plan.profiles().constant_sources()), [tools, helper]);
+        assert_eq!(
+            plan.profiles().sources()[2].package_directory(),
+            Path::new("tests/helper")
+        );
     }
 
-    /// The finite test, to-do, constant, commentary, and matrix projections
-    /// agree row-for-row with the analyzer-owned source walks they replace.
+    /// One package source supplies the test, notice, constant and matrix folder.
     ///
-    /// ´claim:plan:profile-runs-agree-with-retiring-walks´
-    /// ´test:unit:profile-plan-matches-the-current-census-sources-and-observations´
+    /// # Panics
+    /// Panics if the fixture fails to supply its declared sources.
+    ///
+    /// ´claim:plan:projects-the-owner-and-package-of-the-rust-source´
+    /// ´test:unit:projects-the-owner-and-package-of-the-rust-source´
     #[test]
-    fn profile_plan_matches_the_current_census_sources_and_observations() {
+    fn projects_the_owner_and_package_of_the_rust_source() {
         let fixture = execution_fixture();
         let root = fixture.path();
         verify_nested_test_package();
@@ -3602,105 +3610,76 @@ mod tests {
         );
         let plan = ExecutionPlan::compile(root, configured)
             .expect("the fictional execution plan compiles");
-        let packages = plan.workspace().packages();
-        let corpus = plan.topology().corpus();
-        let planned_rows: Vec<_> = plan
-            .profiles()
-            .sources()
-            .iter()
-            .map(|source| (source.package().to_owned(), source.path().to_path_buf()))
-            .collect();
-        let planned_constant_rows: Vec<_> = plan
-            .profiles()
-            .constant_sources()
-            .iter()
-            .map(|source| (source.package().to_owned(), source.path().to_path_buf()))
-            .collect();
+        let profiles = plan.profiles();
+        let source = Path::new("packages/demo/src/lib.rs");
+        for (rows, owner) in [
+            (profiles.sources(), "DEMO"),
+            (profiles.constant_sources(), "example-demo"),
+        ] {
+            let [row] = rows else {
+                panic!("one Rust file: {rows:?}")
+            };
+            assert_eq!(row.path(), source);
+            assert_eq!(row.package(), "example-demo");
+            assert_eq!(row.owner(), owner);
+        }
+        let (tests, findings) = crate::census::take_planned_census(root, profiles.sources());
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(tests.files_scanned(), 1);
+        let [test] = tests.tests() else {
+            panic!("one test")
+        };
+        assert_eq!(test.function(), "exercises_the_fixture");
+        assert_eq!(test.owner(), "DEMO");
+        let (todos, findings) = crate::todo::take_planned_todo_census(root, profiles.sources());
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(todos.files_scanned(), 1);
+        let [notice] = todos.notices() else {
+            panic!("one notice")
+        };
+        assert_eq!(notice.path(), source);
+        assert_eq!(notice.marker(), "TODO");
+        assert_eq!(notice.package(), "example-demo");
+        let (constants, findings) =
+            crate::constant::take_planned_constant_census(root, profiles.constant_sources());
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(constants.files_scanned(), 1);
+        let [constant] = constants.declarations() else {
+            panic!("one constant")
+        };
+        assert_eq!(constant.path(), source);
+        assert_eq!(constant.package(), "example-demo");
 
-        assert_eq!(
-            planned_rows,
-            crate::census::retiring_source_rows(packages, corpus)
-        );
-        assert_eq!(
-            planned_constant_rows,
-            crate::constant::retiring_constant_source_rows(packages, corpus)
-        );
-
-        let (legacy_tests, legacy_test_findings) =
-            crate::census::take_census(root, packages, corpus);
-        let (planned_tests, planned_test_findings) =
-            crate::census::take_planned_census(root, plan.profiles().sources());
-        let attributed_legacy: Vec<_> = legacy_tests
-            .tests()
-            .iter()
-            .cloned()
-            .map(|test| {
-                let owner = plan
-                    .labels()
-                    .adoption()
-                    .owner_of(test.path())
-                    .as_str()
-                    .to_owned();
-                test.with_owner(&owner)
-            })
-            .collect();
-        assert_eq!(planned_tests.tests(), attributed_legacy);
-        assert_eq!(planned_tests.files_scanned(), legacy_tests.files_scanned());
-        assert_eq!(planned_test_findings, legacy_test_findings);
-
-        let (legacy_todos, legacy_todo_findings) =
-            crate::todo::take_todo_census(root, packages, corpus);
-        let (planned_todos, planned_todo_findings) =
-            crate::todo::take_planned_todo_census(root, plan.profiles().sources());
-        assert_eq!(planned_todos.notices(), legacy_todos.notices());
-        assert_eq!(planned_todos.files_scanned(), legacy_todos.files_scanned());
-        assert_eq!(planned_todo_findings, legacy_todo_findings);
-
-        let (legacy_constants, legacy_constant_findings) =
-            crate::constant::take_constant_census(root, packages, corpus);
-        let (planned_constants, planned_constant_findings) =
-            crate::constant::take_planned_constant_census(root, plan.profiles().constant_sources());
-        assert_eq!(
-            format!("{:?}", planned_constants.declarations()),
-            format!("{:?}", legacy_constants.declarations())
-        );
-        assert_eq!(
-            planned_constants.files_scanned(),
-            legacy_constants.files_scanned()
-        );
-        assert_eq!(planned_constant_findings, legacy_constant_findings);
-
-        let (_profile, assets, _profile_findings) =
-            crate::profile::analyze_profile(packages, &legacy_tests);
-        let (legacy_citations, legacy_code_findings) =
-            crate::code::take_code_citations(root, packages, &assets, corpus);
-        let (planned_citations, planned_code_findings) =
-            crate::code::take_planned_code_citations(root, plan.profiles().sources(), &assets);
-        assert_eq!(planned_citations, legacy_citations);
-        assert_eq!(planned_code_findings, legacy_code_findings);
-
+        let (_, assets, findings) =
+            crate::profile::analyze_profile(plan.workspace().packages(), &tests);
+        assert!(findings.is_empty(), "{findings:?}");
+        let (citations, findings) =
+            crate::code::take_planned_code_citations(root, profiles.sources(), &assets);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(citations, Vec::new());
         let names = plan.snapshot().declared_owner_names();
         let subscription = plan
             .activations()
             .subscription(crate::subscribe::TEST_MATRICES_POLICY);
-        let (legacy_folders, legacy_folder_findings) =
-            crate::matrix::folders(packages, names.as_ref(), corpus, &subscription);
-        let (planned_folders, planned_folder_findings) = crate::matrix::planned_folders(
-            plan.profiles().sources(),
-            names.as_ref(),
-            &subscription,
+        let (folders, findings) =
+            crate::matrix::planned_folders(profiles.sources(), names.as_ref(), &subscription);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(folders.len(), 1);
+        assert_eq!(
+            folders[0].readme(),
+            Path::new("packages/demo/src/README.md")
         );
-        assert_eq!(planned_folders, legacy_folders);
-        assert_eq!(planned_folder_findings, legacy_folder_findings);
     }
 
-    /// SPDX constitutive inclusion and the interchange and file-path diagnostic
-    /// glosses preserve every governed row, selection finding, and named exclusion.
+    /// The three selections retain their own governed rows, omissions and named exclusions.
     ///
-    /// ´claim:plan:content-selection-runs-agree-with-retiring-policy-copies´
-    /// ´test:unit:content-plan-matches-the-three-current-policy-selections´
+    /// # Panics
+    /// Panics if the fixture loads a different set of policy rows.
+    ///
+    /// ´claim:plan:selects-content-for-each-policy´
+    /// ´test:unit:selects-content-for-each-policy´
     #[test]
-    fn content_plan_matches_the_three_current_policy_selections() {
+    fn selects_content_for_each_policy() {
         let fixture = execution_fixture();
         let root = fixture.path();
         let configured = crate::snapshot::configuration(root);
@@ -3710,75 +3689,106 @@ mod tests {
         );
         let plan = ExecutionPlan::compile(root, configured)
             .expect("the fictional execution plan compiles");
-        let snapshot = plan.snapshot();
-        let attribution = plan.topology().partition().attribution_view();
-
-        let (legacy_spdx, legacy_spdx_findings) =
-            crate::spdx::retiring_govern(snapshot.spdx(), &attribution);
-        assert_eq!(plan.content().spdx().governed(), legacy_spdx);
-        assert_eq!(plan.content().spdx().findings(), legacy_spdx_findings);
-        let mut legacy_spdx_exclusions = Vec::new();
-        for owner in snapshot.spdx().sections().keys() {
-            legacy_spdx_exclusions.extend(crate::spdx::retiring_exclusions(
-                snapshot.spdx(),
-                &attribution,
-                owner,
-            ));
+        let content = plan.content();
+        let rust = "packages/demo/src/lib.rs";
+        let guide = "packages/demo/docs/guide.md";
+        let publication = "packages/demo/docs/spec.md";
+        let headers = content.spdx();
+        assert_eq!(headers.governed().len(), 2);
+        for row in headers.governed() {
+            assert_eq!(row.path.display(), rust);
+            assert_eq!(row.owner, "DEMO");
         }
-        legacy_spdx_exclusions.sort();
-        assert_eq!(plan.content().spdx().exclusions(), legacy_spdx_exclusions);
+        assert_eq!(headers.exclusions(), []);
+        let mut missing = headers
+            .findings()
+            .iter()
+            .map(|finding| {
+                let Finding::SpdxUngovernedPath { path, owner, half } = finding else {
+                    panic!("unexpected header finding {finding:?}")
+                };
+                assert_eq!(owner, "DEMO");
+                (path.as_str(), *half)
+            })
+            .collect::<Vec<_>>();
+        missing.sort_unstable();
+        let unselected = [
+            "packages/demo/Cargo.toml",
+            guide,
+            publication,
+            "packages/demo/docs/spec/010-guide.md",
+            "packages/demo/docs/spec/assembly.md",
+        ];
+        assert_eq!(
+            missing,
+            unselected
+                .into_iter()
+                .flat_map(|path| [(path, "copyright"), (path, "identifier")])
+                .collect::<Vec<_>>()
+        );
 
-        let (legacy_interchange, legacy_interchange_findings) =
-            crate::interchange::retiring_govern(snapshot.interchange(), &attribution);
-        assert_eq!(plan.content().interchange().governed(), legacy_interchange);
+        let envelopes = content.interchange();
+        let [manifest] = envelopes.governed() else {
+            panic!("one TOML document")
+        };
+        assert_eq!(manifest.path.display(), "packages/demo/Cargo.toml");
+        assert_eq!(manifest.owner, "DEMO");
+        assert_eq!(manifest.row, None);
+        assert_eq!(envelopes.exclusions(), []);
         assert_eq!(
-            plan.content().interchange().findings(),
-            legacy_interchange_findings
+            envelopes.findings(),
+            [
+                Finding::InterchangeGlossUncovered {
+                    path: "packages/demo/Cargo.toml".into(),
+                    owner: "DEMO".into()
+                },
+                Finding::InterchangeIdleRow {
+                    owner: "DEMO".into(),
+                    list: "exclude",
+                    name: "guide".into()
+                },
+                Finding::InterchangeIdleRow {
+                    owner: "DEMO".into(),
+                    list: "include",
+                    name: "rust".into()
+                },
+            ]
         );
-        let mut legacy_interchange_exclusions = Vec::new();
-        for owner in snapshot.interchange().sections.keys() {
-            legacy_interchange_exclusions.extend(crate::interchange::retiring_exclusions(
-                snapshot.interchange(),
-                &attribution,
-                owner,
-            ));
-        }
+        let paths = content.references();
         assert_eq!(
-            plan.content().interchange().exclusions(),
-            legacy_interchange_exclusions
+            paths
+                .governed()
+                .iter()
+                .map(|row| (row.path.display(), row.owner.as_str()))
+                .collect::<Vec<_>>(),
+            unselected
+                .into_iter()
+                .filter(|path| *path != publication)
+                .chain([rust])
+                .map(|path| (path.to_owned(), "DEMO"))
+                .collect::<Vec<_>>()
         );
-
-        let legacy_references =
-            crate::reference::retiring_govern(snapshot.references(), &attribution);
-        let legacy_reference_findings =
-            crate::reference::retiring_gloss(snapshot.references(), &attribution);
-        assert_eq!(plan.content().references().governed(), legacy_references);
-        assert_eq!(
-            plan.content().references().findings(),
-            legacy_reference_findings
+        assert_eq!(paths.exclusions().len(), 1);
+        assert_eq!(paths.exclusions()[0].path, publication);
+        assert_eq!(paths.exclusions()[0].name, "publication");
+        assert!(
+            !paths
+                .governed()
+                .iter()
+                .any(|row| row.path.display() == publication)
         );
-        let mut legacy_reference_exclusions = Vec::new();
-        for owner in snapshot.references().sections.keys() {
-            legacy_reference_exclusions.extend(crate::reference::retiring_exclusions(
-                snapshot.references(),
-                &attribution,
-                owner,
-            ));
-        }
-        legacy_reference_exclusions.sort();
-        assert_eq!(
-            plan.content().references().exclusions(),
-            legacy_reference_exclusions
-        );
+        assert!(paths.findings().is_empty(), "{:?}", paths.findings());
     }
 
-    /// Burn surfaces, ratchet rows, census observations, publication rows,
-    /// assembled bytes, and assembly findings agree with the retiring paths.
+    /// The declared ceiling covers one occurrence and the manifest determines the published bytes.
     ///
-    /// ´claim:plan:migration-and-publication-runs-agree-with-retiring-programs´
-    /// ´test:unit:migration-and-publication-runs-match-the-current-programs´
+    /// # Panics
+    /// Panics if a fixture surface or register row is missing.
+    ///
+    /// ´claim:plan:counts-the-declared-family-and-assembles-the-parts´
+    /// ´test:unit:counts-the-declared-family-and-assembles-the-parts´
     #[test]
-    fn migration_and_publication_runs_match_the_current_programs() {
+    fn counts_the_declared_family_and_assembles_the_parts() {
         let fixture = execution_fixture();
         let root = fixture.path();
         let configured = crate::snapshot::configuration(root);
@@ -3788,75 +3798,64 @@ mod tests {
         );
         let plan = ExecutionPlan::compile(root, configured)
             .expect("the fictional execution plan compiles");
-        let snapshot = plan.snapshot();
-
-        let legacy_lists = crate::burn::index_burn_lists(snapshot);
-        assert_eq!(plan.migrations().runs().len(), legacy_lists.len());
-        for (run, legacy) in plan.migrations().runs().iter().zip(&legacy_lists) {
-            assert_eq!(run.list(), legacy);
-            assert_eq!(
-                run.declared(),
-                crate::burn::declared_rows(snapshot, legacy.family())
-            );
-        }
-
-        let (legacy_taken, legacy_findings) = crate::burn::verify_all(
+        assert_eq!(plan.migrations().findings(), []);
+        let (run, rest) = plan
+            .migrations()
+            .runs()
+            .split_first()
+            .expect("burn surfaces");
+        assert!(rest.iter().all(|other| other.declared().is_empty()));
+        assert_eq!(run.list().prose().len(), 1);
+        assert_eq!(run.list().code().len(), 1);
+        assert_eq!(run.list().family(), "section-sign references");
+        let [row] = run.declared() else {
+            panic!("one ratchet")
+        };
+        assert_eq!(row.path(), "packages/demo/docs/guide.md");
+        assert_eq!(row.count(), 1);
+        let (census, findings) = crate::burn::census(
             root,
-            snapshot,
+            run.list(),
             plan.topology().corpus(),
             plan.topology().partition().attribution(),
         );
-        let mut planned_taken = Vec::new();
-        let mut planned_findings = plan.migrations().findings().to_vec();
-        for run in plan.migrations().runs() {
-            let (census, census_findings) = crate::burn::census(
-                root,
-                run.list(),
-                plan.topology().corpus(),
-                plan.topology().partition().attribution(),
-            );
-            planned_findings.extend(census_findings);
-            planned_findings.extend(crate::burn::verify(run.list(), &census, run.declared()));
-            planned_taken.push((run.list().clone(), census));
-        }
-        assert_eq!(planned_findings, legacy_findings);
-        assert_eq!(planned_taken.len(), legacy_taken.len());
-        for ((planned_list, planned), (legacy_list, legacy)) in
-            planned_taken.iter().zip(&legacy_taken)
-        {
-            assert_eq!(planned_list, legacy_list);
-            assert_eq!(planned.occurrences(), legacy.occurrences());
-            assert_eq!(planned.rows(), legacy.rows());
-            assert_eq!(planned.files_scanned(), legacy.files_scanned());
-        }
-
-        let legacy_publications = Publications::new(snapshot.declared_publications());
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(census.files_scanned(), 5);
+        assert_eq!(census.occurrences().len(), 1);
+        assert_eq!(census.occurrences()[0].text(), "§4.2");
         assert_eq!(
-            plan.publications().runs().len(),
-            legacy_publications.rows().len()
+            census.occurrences()[0].location().path(),
+            Path::new(row.path())
         );
-        for (run, legacy) in plan
-            .publications()
-            .runs()
-            .iter()
-            .zip(legacy_publications.rows())
-        {
-            assert_eq!(run.owner(), legacy.owner());
-            assert_eq!(run.assembly(), legacy.assembly());
+        assert_eq!(
+            census.rows(),
+            &[crate::burn::BurnRow {
+                path: row.path().to_owned(),
+                count: 1
+            }]
+        );
+        assert_eq!(
+            crate::burn::verify(run.list(), &census, run.declared()),
+            Vec::new()
+        );
 
-            let (planned, planned_findings) =
-                crate::assembly::verify_assembly(root, run.assembly());
-            let (retiring, retiring_findings) =
-                crate::assembly::verify_assembly(root, legacy.assembly());
-            assert_eq!(planned.dormant, retiring.dormant);
-            assert_eq!(planned.draft, retiring.draft);
-            assert_eq!(planned.parts, retiring.parts);
-            assert_eq!(planned.text, retiring.text);
-            assert_eq!(planned_findings, retiring_findings);
-            assert_eq!(
-                crate::assembly::part_duplicate_mints(root, run.assembly(), run.owner()),
-                crate::assembly::part_duplicate_mints(root, legacy.assembly(), legacy.owner())
-            );
-        }
+        let [publication] = plan.publications().runs() else {
+            panic!("one assembly")
+        };
+        let assembly = publication.assembly();
+        let (result, findings) = crate::assembly::verify_assembly(root, assembly);
+        assert!(!result.dormant && !result.draft);
+        assert_eq!(result.parts, 1);
+        assert_eq!(
+            result.text.as_deref(),
+            Some(
+                "<!-- Assembled from packages/demo/docs/spec/ under packages/demo/docs/spec/assembly.md. Edit the parts, not this file. -->\n\nFixture publication.\n"
+            )
+        );
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(
+            crate::assembly::part_duplicate_mints(root, assembly, publication.owner()),
+            Vec::new()
+        );
     }
 }

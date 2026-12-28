@@ -15,6 +15,12 @@ use crate::observation::{StageDescriptor as Stage, StageMode as Mode, WorkCounte
 pub const OBSERVATION_PROFILE: crate::observation::Profile = crate::observation::Profile {
     selector: "check",
     stages: &[
+        Stage::new("reader.rust.batch", Mode::Read).with_counters(&[
+            Counter::ParseAttempts,
+            Counter::ParseFailures,
+            Counter::ParseRustAttempts,
+            Counter::ParseRustFailures,
+        ]),
         Stage::new("check.evaluate", Mode::Evaluate),
         Stage::new("check.inventory.select", Mode::Evaluate),
         Stage::new("check.inventory.tests", Mode::Verify).with_counters(&[Counter::ChecksRun]),
@@ -48,18 +54,23 @@ pub fn check_with(root: &Path, declared: &Configuration) -> CheckReport {
 }
 
 pub fn check_with_plan(plan: &ExecutionPlan) -> CheckReport {
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
+    evaluate(plan, workers)
+}
+
+pub fn evaluate(plan: &ExecutionPlan, workers: usize) -> CheckReport {
     {
         let observation_span = crate::observation_span!("check.evaluate");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());
         let _observation_guard = observation_span.entered();
-        check_with_plan_unobserved(plan)
+        check_with_plan_unobserved(plan, workers)
     }
 }
 #[expect(
     clippy::too_many_lines,
     reason = "the report assembles all passes in finding order"
 )]
-pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
+pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -> CheckReport {
     let root = plan.root();
     let declared = plan.snapshot();
     let packages = plan.workspace().packages().to_vec();
@@ -84,6 +95,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan) -> CheckReport {
     test_demand.extend(test_sources.iter().cloned());
     let mut facts =
         crate::source_facts::SourceFacts::new(&test_demand, plan.profiles().constant_sources());
+    facts.workers = workers;
     let (profile, assets, profile_findings, test_reads) = {
         let observation_span = crate::observation_span!("check.inventory.tests");
         crate::observation::apply_attribution(

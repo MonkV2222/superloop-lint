@@ -381,7 +381,12 @@ pub(super) fn sweep_constants(
 
         let write_result = {
             let _stage = crate::observation_span!("project.constant.write").entered();
-            crate::observation::destination::write_project(root, &root.join(&path), rewritten)
+            crate::observation::destination::write_project(
+                root,
+                &root.join(&path),
+                &text,
+                &rewritten,
+            )
         };
         if let Err(error) = write_result {
             findings.push(Finding::TraversalFailure {
@@ -463,7 +468,12 @@ pub(super) fn sweep_indexes(
 
         let write_result = {
             let _stage = crate::observation_span!("project.index.write").entered();
-            crate::observation::destination::write_project(root, &root.join(&path), rewritten)
+            crate::observation::destination::write_project(
+                root,
+                &root.join(&path),
+                &text,
+                &rewritten,
+            )
         };
         if let Err(error) = write_result {
             findings.push(Finding::TraversalFailure {
@@ -558,7 +568,12 @@ pub(super) fn write_one_matrix(
 
     let write_result = {
         let _stage = crate::observation_span!("project.matrix.write").entered();
-        crate::observation::destination::write_project(root, &root.join(&readme), written)
+        crate::observation::destination::write_project(
+            root,
+            &root.join(&readme),
+            existing.as_deref().unwrap_or_default(),
+            &written,
+        )
     };
     if let Err(error) = write_result {
         findings.push(Finding::TraversalFailure {

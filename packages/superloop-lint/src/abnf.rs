@@ -3,22 +3,10 @@
 
 //! The augmented Backus-Naur form of RFC 5234: a rule-list parser and a matcher.
 //!
-//! One pattern language spans the whole declared configuration surface and it is
-//! this one (´rule:lintcontracts:declarations´), so the checker carries the engine for it
-//! rather than borrowing a second dialect from a crate. What stands here is the
-//! engine alone: a parser over rule lists, and a decision procedure asking
-//! whether input bytes derive from a named rule. The declared surface's
-//! patterns are read through this engine. Each literal opening also says whether
-//! every continuation starts at a component boundary.
-//!
-//! The form has no capture semantics, and the designs written over it are built
-//! so that none is needed: a value a program must read back is a declared entry
-//! of its own rather than a fragment a match hands over
-//! (´rule:lintcontracts:declarations´). An engine offering captures would therefore
-//! be offering a door the grammar cannot open.
-//!
-//! Eight readings are settled here, because each is a place two readers would
-//! otherwise read one rule differently.
+//! Declarations use ABNF throughout (´rule:lintcontracts:declarations´).
+//! The parser checks references and bounds before matching. Each expression
+//! takes all possible starting positions and returns the positions after a
+//! match. The same syntax tree supplies literal openings for path selection.
 //!
 //! *A match is over the whole input.* A rule matches a string when some
 //! derivation spans it end to end. The configuration's patterns decide paths
@@ -49,20 +37,9 @@
 //! of the same name, which shadows the core one for that grammar, and ``=/``
 //! extends whichever definition stands.
 //!
-//! *Left recursion is refused rather than silently narrowed.* A rule that can
-//! reference itself without consuming input has no least fixed point a
-//! backtracking matcher reaches, and cutting the branch would leave the rule
-//! matching a smaller language than it spells. The check is static: a rule is
-//! refused when it stands in its own left-corner closure, computed over the
-//! nullable rules.
-//!
-//! *Repetition over an empty match terminates.* An iteration matching the empty
-//! string reaches no position the previous one did not, and repeating it
-//! satisfies any remaining minimum without moving, so the only end such an
-//! iteration contributes is the position it started at. The matcher takes that
-//! end and stops iterating; every iteration it does recurse on consumes at least
-//! one character, so the recursion is bounded by the input's length. Without
-//! that, ``*[ "x" ]`` would not terminate on an input it cannot match.
+//! A rule that refers back to itself can grow the call stack with the input.
+//! Validation therefore refuses cycles, including cycles that consume bytes.
+//! Write a repeated path component with repetition and spell out finite nesting.
 //!
 //! *An indented line beginning a rule begins a rule.* The form continues a rule
 //! across a line ending followed by whitespace, so an indented rule list would
@@ -73,12 +50,10 @@
 //! it decides differently is one the standard refuses, and it earns a rule list
 //! that can be written indented inside a declaration that has its own layout.
 //!
-//! *Backtracking is exhaustive rather than linear.* The matcher explores
-//! alternatives and repetition counts until one derivation spans the input, so a
-//! pathological grammar can cost exponentially in the input's length. The
-//! patterns the surface writes are path-shaped and shallow, and the honest
-//! record of the cost belongs here rather than in a promise the engine does not
-//! keep.
+//! Matching passes possible byte positions from one expression to the next.
+//! An arm sees every start, even if a shorter arm already matched. Repetition
+//! advances a frontier of positions, so nesting adds work but path length
+//! never determines call depth.
 //!
 //! # Test index
 //!
@@ -90,10 +65,10 @@
 //! | [`refuses_a_prose_value_rather_than_accepting_it_silently`] | abnf | A prose value is refused by its own error naming its position. The construct is lawful in the form and unmatchable by any engine, so accepting it would leave a declaration whose meaning is not in the file behaving as a rule that matches nothing at all. |
 //! | [`refuses_a_rule_defined_twice_and_an_increment_with_no_base`] | abnf | A name defined twice is refused rather than resolved by order, and incremental alternatives extending a name nothing defines are refused rather than treated as a definition. Both are the same guard: a rule's meaning is assembled from declarations that agree about which rule they are about. |
 //! | [`refuses_a_reference_no_rule_defines`] | abnf | A reference to a name neither the rule list nor the core rules define is refused when the grammar is built, naming the position where the reference stands. A forward reference is ordinary, so the check waits for the whole list rather than reading it in order. |
-//! | [`refuses_a_rule_that_can_reference_itself_without_consuming`] | abnf | A left-recursive rule is refused, whether it references itself directly, through another rule, or behind a construct that can match the empty string. Matching it would take cutting the recursion, and a cut rule matches a smaller language than it spells while still reporting a verdict. |
-//! | [`alternation_admits_its_arms_whatever_their_order`] | abnf | An alternation admits every string any arm admits, in whatever order the arms are written, and a shorter arm that would strand the rest of the rule is backtracked out of. Order-dependence here would make a declaration's meaning turn on how its author happened to lay the arms out. |
+//! | [`refuses_direct_and_indirect_reference_cycles`] | abnf | Validation refuses a reference cycle even when a rule consumes bytes before referring back to itself. Path length would otherwise determine stack depth. |
+//! | [`alternation_admits_its_arms_whatever_their_order`] | abnf | An alternation admits every string any arm admits, in whatever order the arms are written, and a shorter arm that would strand the rest of the rule leaves the longer arm available. Order-dependence here would make a declaration's meaning turn on how its author happened to lay the arms out. |
 //! | [`repetition_bounds_are_inclusive_and_an_exact_count_binds`] | abnf | Both repetition bounds are inclusive, an omitted bound is unbounded on that side, and the exact spelling admits that count and no other. So a rule spelled to admit two or three of something admits two and three, and neither one nor four. |
-//! | [`a_repetition_over_an_empty_match_terminates`] | abnf | Repetition over a rule that can match the empty string terminates and decides, both where the input derives from it and where it does not. The empty iteration contributes the position it started at and nothing else, and it satisfies a minimum count without moving, so the matcher neither loops nor loses the derivations that minimum admits. |
+//! | [`a_repetition_over_an_empty_match_terminates`] | abnf | A long path fits on a small stack. Repetition over a nullable rule terminates and decides, both where the input derives from it and where it does not. The empty iteration contributes the position it started at and nothing else, and it satisfies a minimum count without moving, so the matcher neither loops nor loses the derivations that minimum admits. |
 //! | [`a_quoted_string_ignores_case_and_the_sensitive_prefix_binds_it`] | abnf | A quoted string is case-insensitive as the form defines it, the RFC 7405 prefixes name each reading aloud, and the case-sensitive one admits exactly the spelling it carries. A pattern naming a path in the repository wants the sensitive reading and has a standard way to ask for it. |
 //! | [`numeric_values_name_bytes_ranges_and_sequences`] | abnf | A numeric value names a byte in binary, decimal or hexadecimal, and its dotted form names a sequence while its hyphenated form names an inclusive range. Two bytes can match one UTF-8 spelling where one byte cannot; values also reach the separator and line ending a quoted string cannot carry. |
 //! | [`incremental_alternatives_extend_the_rule_they_name`] | abnf | Incremental alternatives add arms to a rule already defined, in the order they are written, and they extend a core rule as readily as one the list defines. A vocabulary can therefore be stated once and widened where the widening belongs, rather than restated whole. |
@@ -148,11 +123,8 @@ WSP    = SP / HTAB
 
 /// Why a rule list is not a grammar.
 ///
-/// Every defect but one carries the position it stands at, as a byte offset into
-/// the rule list's own text: a declaration is repaired where it is written, and a
-/// message that only said what was wrong would leave the reader searching for it.
-/// Left recursion is the exception, because the defect is a rule's relation to
-/// the whole list rather than anything at one offset.
+/// Syntax errors include a byte offset. Cycles and excessive expansions
+/// describe the offending rule as a whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrammarDefect {
     /// The text does not read as the construct that position calls for.
@@ -195,9 +167,9 @@ pub enum GrammarDefect {
         /// The name nothing defines.
         name: String,
     },
-    /// A rule can reference itself without consuming input.
-    LeftRecursion {
-        /// The rule standing in its own left-corner closure.
+    /// A rule refers back to itself.
+    RecursiveRule {
+        /// The rule standing in its own reference closure.
         name: String,
     },
 }
@@ -213,7 +185,7 @@ impl GrammarDefect {
             | Self::UndefinedRule { position, .. }
             | Self::DuplicateRule { position, .. }
             | Self::IncrementWithoutBase { position, .. } => Some(*position),
-            Self::LeftRecursion { .. } => None,
+            Self::RecursiveRule { .. } => None,
         }
     }
 }
@@ -251,10 +223,10 @@ impl fmt::Display for GrammarDefect {
                     "the increment at byte {position} extends `{name}`, which is not defined"
                 )
             }
-            Self::LeftRecursion { name } => {
+            Self::RecursiveRule { name } => {
                 write!(
                     formatter,
-                    "the rule `{name}` can reference itself without consuming input"
+                    "the rule `{name}` refers back to itself. Use repetition or spell out a finite depth"
                 )
             }
         }
@@ -378,23 +350,18 @@ impl Openings {
     }
 
     /// The reading of a node committing to no opening, with its possible first byte.
-    fn anything(
-        node: &Node,
-        grammar: &Grammar,
-        nullable: &BTreeSet<String>,
-        visiting: &mut BTreeSet<String>,
-    ) -> Self {
+    fn anything(node: &Node, grammar: &Grammar, nullable: &BTreeSet<String>) -> Self {
         Self {
             branches: vec![Branch {
                 bytes: Vec::new(),
                 complete: false,
-                at_boundary: !grammar.may_begin_otherwise(node, nullable, visiting),
+                at_boundary: !grammar.may_begin_otherwise(node, nullable),
             }],
             complete: false,
         }
     }
 
-    /// A bound or cycle has no proved opening or boundary.
+    /// A bound has no proved opening or boundary.
     fn conservative() -> Self {
         Self {
             branches: vec![Branch {
@@ -451,7 +418,7 @@ impl Openings {
 /// A parsed rule list, with the core rules standing beside it.
 ///
 /// Construction goes through [`Grammar::parse`], which refuses a list carrying an
-/// unreadable construct, a reference to nothing, or a left-recursive rule, so a
+/// unreadable construct, a reference to nothing, or a recursive rule, so a
 /// grammar that exists is one the matcher decides with.
 #[derive(Debug, Clone)]
 pub struct Grammar {
@@ -464,8 +431,7 @@ impl Grammar {
     /// # Errors
     ///
     /// Returns the defect when the text is not a rule list of the form, when a
-    /// reference names no rule, or when a rule can reference itself without
-    /// consuming input.
+    /// reference names no rule, or when a rule refers back to itself either directly or through other rules.
     pub fn parse(text: &str) -> Result<Self, GrammarDefect> {
         let mut rules = BTreeMap::new();
 
@@ -491,15 +457,12 @@ impl Grammar {
     ///
     /// Returns the name when the grammar defines no such rule.
     pub fn matches(&self, rule: &str, input: &[u8]) -> Result<bool, UnknownRule> {
-        let Some(node) = self.rules.get(&rule.to_ascii_lowercase()) else {
-            return Err(UnknownRule {
+        self.rules
+            .get(&rule.to_ascii_lowercase())
+            .map(|node| self.advance(node, input, vec![0]).contains(&input.len()))
+            .ok_or_else(|| UnknownRule {
                 name: rule.to_owned(),
-            });
-        };
-
-        let end = input.len();
-
-        Ok(self.walk(node, input, 0, &mut |position| position == end))
+            })
     }
 
     /// The literal openings every string the named rule admits begins with.
@@ -527,23 +490,16 @@ impl Grammar {
         };
 
         let nullable = nullable_rules(&self.rules);
-        Ok(self
-            .openings(node, &nullable, &mut BTreeSet::new())
-            .branches)
+        Ok(self.openings(node, &nullable).branches)
     }
 
     /// The openings one node commits to, and whether they are the whole of it.
-    fn openings(
-        &self,
-        node: &Node,
-        nullable: &BTreeSet<String>,
-        visiting: &mut BTreeSet<String>,
-    ) -> Openings {
+    fn openings(&self, node: &Node, nullable: &BTreeSet<String>) -> Openings {
         match node {
             Node::Alternation(arms) => {
                 let read: Vec<Openings> = arms
                     .iter()
-                    .map(|arm| self.openings(arm, nullable, visiting))
+                    .map(|arm| self.openings(arm, nullable))
                     .collect();
 
                 Openings {
@@ -555,7 +511,7 @@ impl Grammar {
                 let mut read = Openings::nothing();
 
                 for (index, item) in items.iter().enumerate() {
-                    let next = self.openings(item, nullable, visiting);
+                    let next = self.openings(item, nullable);
 
                     read = read.followed_by(&next);
 
@@ -567,11 +523,8 @@ impl Grammar {
                             // Unread items may follow this opening directly when
                             // their predecessors are nullable. A conservative
                             // answer shortens a place and never lengthens one.
-                            let may_follow = self.may_sequence_begin_otherwise(
-                                &items[index + 1..],
-                                nullable,
-                                visiting,
-                            );
+                            let may_follow =
+                                self.may_sequence_begin_otherwise(&items[index + 1..], nullable);
                             for branch in &mut read.branches {
                                 branch.complete = false;
                                 branch.at_boundary &= !may_follow;
@@ -593,15 +546,15 @@ impl Grammar {
                 inner,
             } => {
                 if *minimum == 0 {
-                    return Openings::anything(node, self, nullable, visiting);
+                    return Openings::anything(node, self, nullable);
                 }
 
-                let mut read = self.openings(inner, nullable, visiting);
+                let mut read = self.openings(inner, nullable);
                 let exactly_once = *minimum == 1 && *maximum == Some(1);
 
                 // Any other count can extend an inner arm beyond its opening.
                 if !exactly_once {
-                    let may_repeat = self.may_begin_otherwise(inner, nullable, visiting);
+                    let may_repeat = self.may_begin_otherwise(inner, nullable);
                     for branch in &mut read.branches {
                         branch.complete = false;
                         branch.at_boundary &= !may_repeat;
@@ -612,22 +565,7 @@ impl Grammar {
 
                 read
             }
-            Node::Reference { name, .. } => {
-                if !visiting.insert(name.clone()) {
-                    return Openings::conservative();
-                }
-
-                let read = self
-                    .rules
-                    .get(name)
-                    .map_or_else(Openings::conservative, |rule| {
-                        self.openings(rule, nullable, visiting)
-                    });
-
-                visiting.remove(name);
-
-                read
-            }
+            Node::Reference { name, .. } => self.openings(&self.rules[name], nullable),
             // ASCII case folding changes only letters. A letterless spelling
             // admits just its own bytes; one with letters has several spellings
             // and cannot commit to one of them.
@@ -636,7 +574,7 @@ impl Grammar {
                 sensitive,
             } => {
                 if !*sensitive && characters.iter().any(u8::is_ascii_alphabetic) {
-                    return Openings::anything(node, self, nullable, visiting);
+                    return Openings::anything(node, self, nullable);
                 }
 
                 Openings::exactly(characters.clone())
@@ -645,41 +583,22 @@ impl Grammar {
             // corpus and its path matcher use those same bytes.
             Node::Values(values) => Openings::exactly(values.clone()),
             // A range commits to no one opening, so its bound is the empty one.
-            Node::Range { .. } => Openings::anything(node, self, nullable, visiting),
+            Node::Range { .. } => Openings::anything(node, self, nullable),
         }
     }
 
     /// Whether a node can start with a byte other than a path separator.
     ///
     /// This asks about the first consumed byte, skipping nullable leading
-    /// items. A reference cycle answers yes conservatively, because claiming a
-    /// boundary without proof would place a component-wise walk too deep.
-    fn may_begin_otherwise(
-        &self,
-        node: &Node,
-        nullable: &BTreeSet<String>,
-        visiting: &mut BTreeSet<String>,
-    ) -> bool {
+    /// items. Validation has already ruled out reference cycles.
+    fn may_begin_otherwise(&self, node: &Node, nullable: &BTreeSet<String>) -> bool {
         match node {
             Node::Alternation(arms) => arms
                 .iter()
-                .any(|arm| self.may_begin_otherwise(arm, nullable, visiting)),
-            Node::Concatenation(items) => {
-                self.may_sequence_begin_otherwise(items, nullable, visiting)
-            }
-            Node::Repetition { inner, .. } => self.may_begin_otherwise(inner, nullable, visiting),
-            Node::Reference { name, .. } => {
-                if !visiting.insert(name.clone()) {
-                    return true;
-                }
-
-                let answer = self
-                    .rules
-                    .get(name)
-                    .is_none_or(|rule| self.may_begin_otherwise(rule, nullable, visiting));
-                visiting.remove(name);
-                answer
-            }
+                .any(|arm| self.may_begin_otherwise(arm, nullable)),
+            Node::Concatenation(items) => self.may_sequence_begin_otherwise(items, nullable),
+            Node::Repetition { inner, .. } => self.may_begin_otherwise(inner, nullable),
+            Node::Reference { name, .. } => self.may_begin_otherwise(&self.rules[name], nullable),
             Node::Literal { characters, .. } => {
                 characters.first().is_some_and(|byte| *byte != b'/')
             }
@@ -689,14 +608,9 @@ impl Grammar {
     }
 
     /// Whether a concatenation can start otherwise, through nullable items.
-    fn may_sequence_begin_otherwise(
-        &self,
-        items: &[Node],
-        nullable: &BTreeSet<String>,
-        visiting: &mut BTreeSet<String>,
-    ) -> bool {
+    fn may_sequence_begin_otherwise(&self, items: &[Node], nullable: &BTreeSet<String>) -> bool {
         for item in items {
-            if self.may_begin_otherwise(item, nullable, visiting) {
+            if self.may_begin_otherwise(item, nullable) {
                 return true;
             }
             if !is_nullable(item, nullable) {
@@ -705,136 +619,106 @@ impl Grammar {
         }
         false
     }
+}
 
-    /// Whether the node matches at the position with some end the continuation accepts.
-    fn walk(
-        &self,
-        node: &Node,
-        input: &[Ch],
-        position: usize,
-        continuation: &mut dyn FnMut(usize) -> bool,
-    ) -> bool {
+impl Grammar {
+    /// Keep offsets sorted and unique. Terminals shift every success by the
+    /// same amount, so only alternation and repetition need to merge results.
+    fn advance(&self, node: &Node, input: &[u8], mut starts: Vec<usize>) -> Vec<usize> {
         match node {
             Node::Alternation(arms) => {
+                let mut ends = Vec::new();
                 for arm in arms {
-                    if self.walk(arm, input, position, continuation) {
-                        return true;
+                    ends.extend(self.advance(arm, input, starts.clone()));
+                }
+                ends.sort_unstable();
+                ends.dedup();
+
+                ends
+            }
+            Node::Concatenation(items) => {
+                for item in items {
+                    starts = self.advance(item, input, starts);
+                    if starts.is_empty() {
+                        break;
                     }
                 }
 
-                false
+                starts
             }
-            Node::Concatenation(items) => self.walk_sequence(items, input, position, continuation),
+            Node::Reference { name, .. } => self.advance(&self.rules[name], input, starts),
             Node::Repetition {
                 minimum,
                 maximum,
                 inner,
             } => {
-                let repeat = Repeat {
-                    inner,
-                    minimum: *minimum,
-                    maximum: *maximum,
-                };
+                for _ in 0..*minimum {
+                    let next = self.advance(inner, input, starts.clone());
+                    if next.is_empty() || next == starts {
+                        return next;
+                    }
+                    starts = next;
+                }
 
-                self.walk_repetition(&repeat, 0, input, position, continuation)
+                // After the minimum, first arrival leaves the most repeats
+                // available. A later arrival adds no reachable suffix.
+                let mut seen = vec![false; input.len() + 1];
+                for &offset in &starts {
+                    seen[offset] = true;
+                }
+                for _ in *minimum..maximum.unwrap_or(u32::MAX) {
+                    starts = self.advance(inner, input, starts);
+                    starts.retain(|offset| !std::mem::replace(&mut seen[*offset], true));
+                    if starts.is_empty() {
+                        break;
+                    }
+                }
+
+                seen.into_iter()
+                    .enumerate()
+                    .filter_map(|(offset, held)| held.then_some(offset))
+                    .collect()
             }
-            Node::Reference { name, .. } => self
-                .rules
-                .get(name)
-                .is_some_and(|rule| self.walk(rule, input, position, continuation)),
             Node::Literal {
                 characters,
                 sensitive,
             } => {
-                let end = position + characters.len();
+                starts.retain_mut(|start| {
+                    let Some(bytes) = input[*start..].get(..characters.len()) else {
+                        return false;
+                    };
+                    *start += bytes.len();
+                    if *sensitive {
+                        characters == bytes
+                    } else {
+                        characters.eq_ignore_ascii_case(bytes)
+                    }
+                });
 
-                if end > input.len() {
-                    return false;
-                }
-
-                let held = characters
-                    .iter()
-                    .zip(&input[position..end])
-                    .all(|(declared, found)| {
-                        if *sensitive {
-                            declared == found
-                        } else {
-                            declared.eq_ignore_ascii_case(found)
-                        }
-                    });
-
-                held && continuation(end)
+                starts
             }
-            Node::Values(values) => {
-                let end = position + values.len();
+            Node::Values(bytes) => {
+                starts.retain_mut(|start| {
+                    let matched = input[*start..].starts_with(bytes);
+                    *start += bytes.len();
+                    matched
+                });
 
-                end <= input.len()
-                    && values.as_slice() == &input[position..end]
-                    && continuation(end)
+                starts
             }
             Node::Range { low, high } => {
-                input
-                    .get(position)
-                    .is_some_and(|found| found >= low && found <= high)
-                    && continuation(position + 1)
+                starts.retain_mut(|start| {
+                    let matched = input
+                        .get(*start)
+                        .is_some_and(|byte| (*low..=*high).contains(byte));
+                    *start += 1;
+                    matched
+                });
+
+                starts
             }
         }
     }
-
-    /// Whether the items match in turn from the position.
-    fn walk_sequence(
-        &self,
-        items: &[Node],
-        input: &[Ch],
-        position: usize,
-        continuation: &mut dyn FnMut(usize) -> bool,
-    ) -> bool {
-        match items.split_first() {
-            None => continuation(position),
-            Some((first, rest)) => self.walk(first, input, position, &mut |next| {
-                self.walk_sequence(rest, input, next, continuation)
-            }),
-        }
-    }
-
-    /// Whether the inner element repeats between the bounds from the position.
-    ///
-    /// An iteration matching the empty string reaches the position it started at
-    /// and repeating it satisfies any remaining minimum, so its whole
-    /// contribution is that one end and the recursion stops there. Every
-    /// iteration recursed on consumes at least one byte, which bounds the
-    /// recursion by the input's length.
-    fn walk_repetition(
-        &self,
-        repeat: &Repeat<'_>,
-        count: u32,
-        input: &[Ch],
-        position: usize,
-        continuation: &mut dyn FnMut(usize) -> bool,
-    ) -> bool {
-        if count >= repeat.minimum && continuation(position) {
-            return true;
-        }
-
-        if repeat.maximum.is_some_and(|maximum| count >= maximum) {
-            return false;
-        }
-
-        self.walk(repeat.inner, input, position, &mut |next| {
-            if next == position {
-                return continuation(position);
-            }
-
-            self.walk_repetition(repeat, count + 1, input, next, continuation)
-        })
-    }
-}
-
-/// The three constants of one repetition, held together while it iterates.
-struct Repeat<'a> {
-    inner: &'a Node,
-    minimum: u32,
-    maximum: Option<u32>,
 }
 
 /// One rule as the reader took it off the text.
@@ -926,11 +810,9 @@ fn validate(rules: &BTreeMap<String, Node>) -> Result<(), GrammarDefect> {
         return Err(GrammarDefect::UndefinedRule { position, name });
     }
 
-    let nullable = nullable_rules(rules);
-
     for name in rules.keys() {
-        if left_corners(rules, &nullable, name).contains(name) {
-            return Err(GrammarDefect::LeftRecursion { name: name.clone() });
+        if reachable_rules(rules, name).contains(name) {
+            return Err(GrammarDefect::RecursiveRule { name: name.clone() });
         }
     }
 
@@ -984,12 +866,8 @@ fn is_nullable(node: &Node, nullable: &BTreeSet<String>) -> bool {
     }
 }
 
-/// The rules reachable at the left edge of the named rule, transitively.
-fn left_corners(
-    rules: &BTreeMap<String, Node>,
-    nullable: &BTreeSet<String>,
-    name: &str,
-) -> BTreeSet<String> {
+/// Every rule reachable through one or more references.
+fn reachable_rules(rules: &BTreeMap<String, Node>, name: &str) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut pending = vec![name.to_owned()];
 
@@ -998,43 +876,14 @@ fn left_corners(
             continue;
         };
 
-        let mut direct = BTreeSet::new();
-
-        collect_left(node, nullable, &mut direct);
-
-        for next in direct {
-            if seen.insert(next.clone()) {
-                pending.push(next);
+        visit_references(node, &mut |next, _| {
+            if seen.insert(next.to_owned()) {
+                pending.push(next.to_owned());
             }
-        }
+        });
     }
 
     seen
-}
-
-/// The rules the node can reference without consuming a character first.
-fn collect_left(node: &Node, nullable: &BTreeSet<String>, found: &mut BTreeSet<String>) {
-    match node {
-        Node::Alternation(arms) => {
-            for arm in arms {
-                collect_left(arm, nullable, found);
-            }
-        }
-        Node::Concatenation(items) => {
-            for item in items {
-                collect_left(item, nullable, found);
-
-                if !is_nullable(item, nullable) {
-                    break;
-                }
-            }
-        }
-        Node::Repetition { inner, .. } => collect_left(inner, nullable, found),
-        Node::Reference { name, .. } => {
-            found.insert(name.clone());
-        }
-        Node::Literal { .. } | Node::Values(_) | Node::Range { .. } => {}
-    }
 }
 
 /// The rule list's text, read one construct at a time.
@@ -1841,41 +1690,37 @@ mod tests {
         ));
     }
 
-    /// A left-recursive rule is refused, whether it references itself directly,
-    /// through another rule, or behind a construct that can match the empty
-    /// string. Matching it would take cutting the recursion, and a cut rule
-    /// matches a smaller language than it spells while still reporting a verdict.
+    /// Validation refuses a reference cycle even when a rule consumes bytes
+    /// before referring back to itself. Path length would otherwise
+    /// determine stack depth.
     ///
-    /// ´claim:abnf:a-left-recursive-rule-is-refused-rather-than-cut´
-    /// ´test:unit:refuses-a-rule-that-can-reference-itself-without-consuming´
+    /// ´claim:abnf:a-recursive-rule-is-refused-rather-than-cut´
+    /// ´test:unit:refuses-direct-and-indirect-reference-cycles´
     #[test]
-    fn refuses_a_rule_that_can_reference_itself_without_consuming() {
+    fn refuses_direct_and_indirect_reference_cycles() {
         for source in [
             "list = list \",\" item\nitem = \"x\"\n",
             "one = two\ntwo = one \"x\"\n",
             "padded = [ \"-\" ] padded \"x\"\n",
             "starred = *\"-\" starred \"x\"\n",
         ] {
-            let defect = Grammar::parse(source).expect_err("the rule is left-recursive");
+            let defect = Grammar::parse(source).expect_err("the rule is recursive");
 
             assert!(
-                matches!(defect, GrammarDefect::LeftRecursion { .. }),
+                matches!(defect, GrammarDefect::RecursiveRule { .. }),
                 "for `{source}`: {defect}"
             );
             assert_eq!(defect.position(), None);
         }
 
-        // Recursion that consumes before it recurses is ordinary, and it is the
-        // shape a nested grammar is written in.
-        let nested = grammar("nest = \"(\" [ nest ] \")\"\n");
+        let cycle = "one = \"x\" two\ntwo = [ one ]\n";
 
-        assert!(matches(&nested, "nest", "((()))"));
-        assert!(!matches(&nested, "nest", "(()"));
+        assert!(Grammar::parse(cycle).is_err());
     }
 
     /// An alternation admits every string any arm admits, in whatever order the
     /// arms are written, and a shorter arm that would strand the rest of the rule
-    /// is backtracked out of. Order-dependence here would make a declaration's
+    /// leaves the longer arm available. Order-dependence here would make a declaration's
     /// meaning turn on how its author happened to lay the arms out.
     ///
     /// ´claim:abnf:alternation-is-order-independent´
@@ -1893,7 +1738,7 @@ mod tests {
         assert!(!matches(&ascending, "word", "abcd"));
 
         // The first arm that fits is not the last word: a shorter arm leaving
-        // the rest of the rule stranded is backtracked out of.
+        // the rest of the rule stranded leaves the longer arm available.
         let stranded = grammar(r#"word = ( "a" / "ab" ) "c""#);
 
         assert!(matches(&stranded, "word", "abc"));
@@ -1939,7 +1784,7 @@ mod tests {
         assert!(!matches(&counted, "atmost", "eee"));
     }
 
-    /// Repetition over a rule that can match the empty string terminates and
+    /// A long path fits on a small stack. Repetition over a nullable rule terminates and
     /// decides, both where the input derives from it and where it does not. The
     /// empty iteration contributes the position it started at and nothing else,
     /// and it satisfies a minimum count without moving, so the matcher neither
@@ -1949,6 +1794,19 @@ mod tests {
     /// ´test:unit:a-repetition-over-an-empty-match-terminates´
     #[test]
     fn a_repetition_over_an_empty_match_terminates() {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let paths = grammar("path = *PATHCHAR\nneeded = *PATHCHAR %s\"!\"\n");
+                let path = "a".repeat(52_395);
+
+                assert!(matches(&paths, "path", &path));
+                assert!(!matches(&paths, "needed", &path));
+            })
+            .expect("start the small-stack matcher")
+            .join()
+            .expect("match a long path");
+
         let empty = grammar(
             r#"
             maybe    = [ "x" ]

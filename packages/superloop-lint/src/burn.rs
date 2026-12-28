@@ -75,7 +75,6 @@
 //! | [`a_surface_opening_with_bytes_that_are_not_text_reaches_only_its_own_tree`] | burn | A surface opening with a non-text byte keeps that byte as its place and reads only paths beneath its own tree. |
 //!
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -1147,7 +1146,9 @@ pub fn census(
             continue;
         }
 
-        let Some(text) = read(root, &path, &mut findings) else {
+        let Input::Read(text) =
+            selected(false, root, &path, &mut findings, std::fs::read_to_string)
+        else {
             continue;
         };
 
@@ -1187,7 +1188,9 @@ pub fn census(
                 continue;
             }
 
-            let Some(text) = read(root, &path, &mut findings) else {
+            let Input::Read(text) =
+                selected(false, root, &path, &mut findings, std::fs::read_to_string)
+            else {
                 continue;
             };
 
@@ -1256,7 +1259,7 @@ fn census_external(
             continue;
         }
 
-        let Some(bytes) = read_bytes(root, &path, &mut findings) else {
+        let Input::Read(bytes) = selected(false, root, &path, &mut findings, std::fs::read) else {
             continue;
         };
 
@@ -1521,49 +1524,40 @@ pub fn observed_path(finding: &Finding, failures: &[Finding]) -> bool {
     })
 }
 
-/// Absence and non-file entries supply no bytes to these three policies.
-pub fn regular(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> bool {
-    match fs::metadata(root.join(relative)) {
-        Ok(metadata) => metadata.is_file(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            findings.push(Finding::TraversalFailure {
-                path: crate::pattern::display_path(relative),
-                message: error.to_string(),
-            });
-            false
-        }
-    }
+/// A skipped path contributes no carrier. A failed input holds its pair.
+pub enum Input<T> {
+    Read(T),
+    Skipped,
+    Failed,
 }
 
-/// Read a selected file once its kind is known.
-pub fn read(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<String> {
-    match crate::observation::destination::read_text(root, &root.join(relative)) {
-        Ok(text) => Some(text),
-        Err(error) => {
-            findings.push(Finding::TraversalFailure {
-                path: crate::pattern::display_path(relative),
-                message: error.to_string(),
-            });
-
-            None
+pub fn selected<T>(
+    skip_absent: bool,
+    root: &Path,
+    relative: &Path,
+    findings: &mut Vec<Finding>,
+    read: impl FnOnce(PathBuf) -> std::io::Result<T>,
+) -> Input<T> {
+    let path = root.join(relative);
+    let result = crate::observation::destination::read_path(root, &path).and_then(|resolved| {
+        if skip_absent && resolved.is_dir() {
+            return Ok(None);
         }
-    }
-}
-
-/// Read arbitrary file bytes, reporting rather than raising what could not be read.
-pub fn read_bytes(root: &Path, relative: &Path, findings: &mut Vec<Finding>) -> Option<Vec<u8>> {
-    match crate::observation::destination::read_path(root, &root.join(relative))
-        .and_then(std::fs::read)
-    {
-        Ok(bytes) => Some(bytes),
+        crate::observation::destination::regular_file(&resolved)?;
+        read(resolved).map(Some)
+    });
+    match result {
+        Ok(Some(value)) => Input::Read(value),
+        Ok(None) => Input::Skipped,
+        Err(error) if skip_absent && crate::observation::destination::absent(&path, &error) => {
+            Input::Skipped
+        }
         Err(error) => {
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(relative),
                 message: error.to_string(),
             });
-
-            None
+            Input::Failed
         }
     }
 }
@@ -1730,38 +1724,6 @@ pub fn declaring_pair<'a>(
             .find(|pair| pair.owner == *owner && pair.policy == *policy && pair.family.is_none()),
         _ => None,
     }
-}
-
-/// Verify every adopted burn list against the ratchet the snapshot declares.
-///
-/// A declared surface is held to its ratchets entire, and a family the surface
-/// never activates is held to the empty ratchet — which is how a family stays at
-/// zero.
-#[must_use]
-#[cfg(test)]
-pub fn verify_all(
-    root: &Path,
-    snapshot: &Snapshot,
-    corpus: &CorpusPlan,
-    attribution: &BTreeMap<BytePath, String>,
-) -> (Vec<(BurnList, BurnCensus)>, Vec<Finding>) {
-    let mut taken = Vec::new();
-    let mut findings = undeclared_surfaces(snapshot);
-
-    for list in index_burn_lists(snapshot) {
-        let (census, census_findings) = census(root, &list, corpus, attribution);
-        findings.extend(census_findings);
-
-        findings.extend(verify(
-            &list,
-            &census,
-            &declared_rows(snapshot, list.family()),
-        ));
-
-        taken.push((list, census));
-    }
-
-    (taken, findings)
 }
 
 #[cfg(test)]

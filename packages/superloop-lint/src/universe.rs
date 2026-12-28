@@ -428,49 +428,22 @@ mod tests {
     use crate::declaration::AbnfPattern;
     use crate::pattern::BytePath;
 
-    struct RetiringResolution {
-        universe: UniverseKind,
-        ignored: BTreeSet<BytePath>,
-        surviving: BTreeSet<BytePath>,
-    }
-
-    fn retiring_resolution(
-        shape: &CorpusShape,
-        base: impl IntoIterator<Item = BytePath>,
-    ) -> RetiringResolution {
-        let mut ignored = BTreeSet::new();
-        let mut surviving = BTreeSet::new();
-
-        for path in base {
-            if shape.ignore().iter().any(|row| row.matches(&path)) {
-                ignored.insert(path);
-            } else {
-                surviving.insert(path);
-            }
-        }
-
-        RetiringResolution {
-            universe: shape.universe(),
-            ignored,
-            surviving,
-        }
-    }
-
-    fn ignoring<'a>(shape: &'a CorpusShape, path: &BytePath) -> Option<&'a IgnoreRow> {
-        shape.ignore().iter().find(|row| row.matches(path))
-    }
-
-    /// An invented base universe, of a corpus whose directories are not this one's.
-    fn base() -> Vec<BytePath> {
-        [
+    fn resolve(shape: &CorpusShape) -> crate::plan::CorpusPlan {
+        let root = tempfile::tempdir().expect("corpus");
+        std::fs::create_dir_all(root.path().join("quarry/notes")).expect("notes");
+        std::fs::create_dir(root.path().join("spoil")).expect("spoil");
+        for file in [
             "quarry/slate.md",
             "quarry/notes/draft.md",
             "spoil/heap.bin",
             "spoil/heap.log",
-        ]
-        .into_iter()
-        .map(|path| BytePath::from_bytes(path.as_bytes()).expect("a relative path"))
-        .collect()
+        ] {
+            std::fs::write(root.path().join(file), "").expect("file");
+        }
+        if shape.universe() == UniverseKind::GitTracked {
+            crate::test_support::initialise_and_track(root.path());
+        }
+        crate::plan::CorpusPlan::compile(root.path(), shape.universe(), shape.ignore())
     }
 
     fn row(name: &str, pattern: &str) -> IgnoreRow {
@@ -503,9 +476,9 @@ mod tests {
             assert_eq!(kind.as_str(), text, "the spelling of `{text}`");
             let shape = CorpusShape::new(kind, []);
             assert_eq!(
-                retiring_resolution(&shape, base()).universe,
+                shape.universe(),
                 kind,
-                "the resolver carries the answer `{text}`"
+                "the shape records the answer `{text}`"
             );
         }
 
@@ -529,14 +502,14 @@ mod tests {
     #[test]
     fn an_empty_ignore_relation_removes_nothing() {
         let shape = CorpusShape::new(UniverseKind::GitTracked, []);
-        let resolved = retiring_resolution(&shape, base());
+        let resolved = resolve(&shape);
 
         assert!(
-            resolved.ignored.is_empty(),
+            resolved.ignored().is_empty(),
             "an empty relation removes nothing"
         );
         assert_eq!(
-            displays(&resolved.surviving),
+            displays(resolved.participating()),
             vec![
                 "quarry/notes/draft.md".to_owned(),
                 "quarry/slate.md".to_owned(),
@@ -563,16 +536,16 @@ mod tests {
         let forwards_shape =
             CorpusShape::new(UniverseKind::AsWritten, [heap.clone(), logs.clone()]);
         let backwards_shape = CorpusShape::new(UniverseKind::AsWritten, [logs, heap]);
-        let forwards = retiring_resolution(&forwards_shape, base());
-        let backwards = retiring_resolution(&backwards_shape, base());
+        let forwards = resolve(&forwards_shape);
+        let backwards = resolve(&backwards_shape);
 
         assert_eq!(
-            displays(&forwards.ignored),
+            displays(forwards.ignored()),
             vec!["spoil/heap.bin".to_owned(), "spoil/heap.log".to_owned()],
             "the union of the two overlapping rows leaves the universe"
         );
         assert_eq!(
-            displays(&forwards.surviving),
+            displays(forwards.participating()),
             vec![
                 "quarry/notes/draft.md".to_owned(),
                 "quarry/slate.md".to_owned()
@@ -580,7 +553,8 @@ mod tests {
             "everything no row reaches survives"
         );
         assert_eq!(
-            forwards.surviving, backwards.surviving,
+            forwards.participating(),
+            backwards.participating(),
             "the rows removed a set, so their order changed nothing"
         );
     }
@@ -600,35 +574,27 @@ mod tests {
             UniverseKind::GitTracked,
             [row("draft-notes", "%s\"quarry/notes/\" *VCHAR")],
         );
-        let resolved = retiring_resolution(&shape, base());
+        let resolved = resolve(&shape);
 
         let draft =
             BytePath::from_bytes(b"quarry/notes/draft.md".to_vec()).expect("a relative path");
         let slate = BytePath::from_bytes(b"quarry/slate.md".to_vec()).expect("a relative path");
 
         assert!(
-            !resolved.surviving.contains(&draft),
+            !resolved.participating().contains(&draft),
             "the removed path reaches no projection"
         );
         assert!(
-            resolved.ignored.contains(&draft),
+            resolved.ignored().contains(&draft),
             "the removed path is accounted as removed"
         );
         assert!(
-            resolved.surviving.contains(&slate),
+            resolved.participating().contains(&slate),
             "its sibling is untouched"
         );
 
-        assert_eq!(
-            ignoring(&shape, &draft).map(IgnoreRow::name),
-            Some("draft-notes"),
-            "the row that removed it is nameable"
-        );
-        assert_eq!(
-            ignoring(&shape, &slate),
-            None,
-            "no row reaches the surviving sibling"
-        );
+        assert_eq!(resolved.ignored_by().get("draft-notes"), Some(&1));
+        assert_eq!(resolved.ignored_by().len(), 1);
     }
 
     /// An ignore row's name is unique and its region is not. Two rows answering
@@ -667,10 +633,10 @@ mod tests {
              ]\n";
 
         let shape = super::decode_shape(overlapping).expect("overlapping regions are no defect");
-        let resolved = retiring_resolution(&shape, base());
+        let resolved = resolve(&shape);
 
         assert_eq!(
-            displays(&resolved.ignored),
+            displays(resolved.ignored()),
             vec!["spoil/heap.bin".to_owned(), "spoil/heap.log".to_owned()],
             "one path answering to two named rows is removed once"
         );
@@ -760,9 +726,9 @@ ignore = [
 "#;
 
         let shape = super::decode_shape(valid).expect("both names are declared names");
-        let resolved = retiring_resolution(&shape, base());
+        let resolved = resolve(&shape);
         assert_eq!(
-            displays(&resolved.ignored),
+            displays(resolved.ignored()),
             vec!["spoil/heap.bin".to_owned(), "spoil/heap.log".to_owned()],
             "valid names remove the overlapping document's same paths"
         );

@@ -34,7 +34,7 @@
 |(`test:integration:duplicate-python-claims-are-named`)|carrier|A second Python test minting the same claim is refused with the claim's name and both sites instead of disappearing from the label census.|
 |(`test:integration:python-source-boundaries-are-explicit`)|carrier|Python syntax errors refuse by name, while ordinary strings and files outside the owned test-path convention never mint a claim.|
 |(`test:integration:python-fix-repairs-only-safe-docstring-shapes`)|fix|A Python sweep writes only shapes with a reliable source map and preserves a correct docstring even when its spelling is outside the writer's subset.|
-|(`test:integration:python-repair-table-respects-place-endings-and-owner-scope`)|fix|A repair sweep refuses misplaced labels, mixed endings, and same-owner collisions while it can repair the same name in separate owners.|
+|(`test:integration:python-repair-table-respects-place-endings-and-owner-scope`)|fix|A repair sweep keeps mixed endings and refuses misplaced labels and same-owner collisions while it can repair the same name in separate owners.|
 |(`test:integration:python-candidate-rejection-preserves-site-outcomes-and-continues`)|fix|Candidate rejection rolls back only the tentative site and leaves another file repairable in both preview and write mode.|
 |(`test:integration:new-form-import-guards-refuse-conflicting-rows`)||New-form imports refuse the listed owner-role, partition, package, root, activation, and nested conflicts before planning.|
 |(`test:integration:unknown-rename-key-with-nested-owner-has-one-diagnostic`)||An unknown rename key already refuses, so the nested row adds no containment error.|
@@ -151,7 +151,7 @@
 |(`test:integration:two-level-nested-import-rewrite-keeps-registry-path`)||Two nested roots preserve their outside-in declaration path and the authored registry value.|
 |(`test:integration:two-broken-list-families-have-two-records`)||Two malformed families produce two addressed command records.|
 |(`test:integration:two-broken-deferred-lists-have-two-records`)||Two deferred policy tables with bad shapes are reported independently.|
-|(`test:integration:deferred-list-rewrite-preserves-bytes-and-order`)|cli|Rewriting lists removes deactivated catalogued tables and preserves deferred bytes and position.|
+|(`test:integration:deferred-list-rewrite-preserves-bytes-and-order`)|cli|Rewriting lists removes deactivated tables and preserves deferred content and position.|
 |(`test:integration:deferred-family-replacements-are-disjoint`)|control|Active family containers survive beside deferred bytes, while stale siblings leave without overlapping the active family's replacement.|
 |(`test:integration:invalid-rendered-lists-are-refused-unchanged`)|control|An active dotted singleton beside a deferred table is refused before the writer can replace the source with duplicate TOML tables.|
 |(`test:integration:nondeferred-inline-owner-rewrite-is-valid`)|control|The shared envelope boundary rewrites inline owners without duplicating keys even without deferred policies, and malformed source is refused unchanged.|

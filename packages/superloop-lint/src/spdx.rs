@@ -636,157 +636,6 @@ pub fn selection_plan(
     }
 }
 
-/// Name every rule that excludes an accounted path from one owner's halves.
-#[must_use]
-#[cfg(test)]
-pub fn retiring_exclusions(
-    parameters: &Parameters,
-    attribution: &BTreeMap<&BytePath, &str>,
-    owner: &str,
-) -> Vec<Exclusion> {
-    let Some(section) = parameters.sections().get(owner) else {
-        return Vec::new();
-    };
-    let mut excluded = Vec::new();
-
-    for (path, accounted) in attribution {
-        if *accounted != owner {
-            continue;
-        }
-
-        for half in HALVES {
-            for row in section
-                .half(half)
-                .exclude()
-                .iter()
-                .filter(|row| row.pattern.admits_path(path))
-            {
-                excluded.push(Exclusion {
-                    path: path.display(),
-                    owner: owner.to_owned(),
-                    half,
-                    name: row.name.clone(),
-                });
-            }
-        }
-    }
-
-    excluded.sort();
-    excluded
-}
-
-/// Divide each owner's accounted share, in each half, into excluded and governed.
-///
-/// The two passes are separate because a path a half's exclusion rules removed is
-/// never evaluated against that half's inclusion rows at all, so an overlap
-/// between an exclusion rule and an inclusion row is legal and cannot be double
-/// accounting — the same reading the repository partition already has.
-///
-/// Every row is offered only its owner's accounted share. Containment is
-/// therefore impossible by construction rather than a further judgment over the
-/// repository. Reach is tallied for both lists within that share, because a row
-/// of either kind that reaches nothing is dead and is reported rather than kept.
-#[must_use]
-#[cfg(test)]
-pub fn retiring_govern<'a>(
-    parameters: &'a Parameters,
-    attribution: &BTreeMap<&'a BytePath, &'a str>,
-) -> (Vec<Governed>, Vec<Finding>) {
-    let mut governed = Vec::new();
-    let mut findings = Vec::new();
-
-    for (owner, section) in parameters.sections() {
-        for half in HALVES {
-            let side = section.half(half);
-            let mut reached: BTreeMap<(ListKind, &str), bool> = BTreeMap::new();
-
-            for kind in LISTS {
-                for row in side.list(kind) {
-                    reached.insert((kind, row.name.as_str()), false);
-                }
-            }
-
-            // A row is only ever offered the paths its own owner is accounted,
-            // so reach is measured over the share and never over the repository.
-            // This retires containment rather than answering it: a row cannot
-            // reach another owner's file because it is never shown one.
-            for (path, accounted) in attribution {
-                if *accounted != owner.as_str() {
-                    continue;
-                }
-
-                for kind in LISTS {
-                    for row in side.list(kind) {
-                        if row.pattern.admits_path(path) {
-                            reached.insert((kind, row.name.as_str()), true);
-                        }
-                    }
-                }
-            }
-
-            for (path, accounted) in attribution {
-                if *accounted != owner.as_str() {
-                    continue;
-                }
-
-                if side
-                    .exclude()
-                    .iter()
-                    .any(|row| row.pattern.admits_path(path))
-                {
-                    continue;
-                }
-
-                let matched: Vec<&SectionRow> = side
-                    .partitions()
-                    .iter()
-                    .filter(|row| row.pattern.admits_path(path))
-                    .collect();
-
-                match matched.as_slice() {
-                    [row] => governed.push(Governed {
-                        path: (*path).clone(),
-                        owner: owner.clone(),
-                        half,
-                        row: (*row).clone(),
-                    }),
-                    [] => findings.push(Finding::SpdxUngovernedPath {
-                        path: path.display(),
-                        owner: owner.clone(),
-                        half: half.as_str(),
-                    }),
-                    rows => {
-                        let mut row_names: Vec<String> =
-                            rows.iter().map(ToString::to_string).collect();
-                        row_names.sort();
-
-                        findings.push(Finding::SpdxMultiplyIncluded {
-                            path: path.display(),
-                            owner: owner.clone(),
-                            half: half.as_str(),
-                            count: rows.len(),
-                            matches: row_names,
-                        });
-                    }
-                }
-            }
-
-            for ((kind, name), found) in reached {
-                if !found {
-                    findings.push(Finding::SpdxIdleRow {
-                        owner: owner.clone(),
-                        half: half.as_str(),
-                        list: kind.as_str(),
-                        name: name.to_owned(),
-                    });
-                }
-            }
-        }
-    }
-
-    (governed, findings)
-}
-
 /// Divide each owner's share through the plan's constitutive selection type.
 #[must_use]
 #[cfg(test)]
@@ -930,10 +779,12 @@ fn header_failures<'a>(
             continue;
         };
 
-        if tolerated.contains(path) || !crate::burn::regular(root, &full, errors) {
+        if tolerated.contains(path) {
             continue;
         }
-        let Some(source) = crate::burn::read_bytes(root, &full, errors) else {
+        let crate::burn::Input::Read(source) =
+            crate::burn::selected(true, root, &full, errors, std::fs::read)
+        else {
             continue;
         };
         let region = catalogued.region(&source);

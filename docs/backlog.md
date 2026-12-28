@@ -2,137 +2,109 @@
 
 A clean check should mean the linter read the right files. When it finds a problem, the author should know how to fix it. Once those answers are reliable, we can make them cheaper to obtain.
 
-- **0.38.0** cuts waiting time, makes failed reads harder to lose and shortens the package guide.
+Requests guide work on interoperability, publishing and authoring conventions. We decline checks that would turn examples or writing preferences into obligations. Dates record requests or observations in 2026. S means a local change, M spans several components and L needs staged work.
 
-Beyond this release, requests guide work on interoperability, publishing and authoring conventions. We decline checks that would turn examples or writing preferences into obligations. Dates record requests or observations in 2026. S means a local change, M spans several components and L needs staged work.
+## Planned work
 
-## 0.38.0 — Less waiting and less code
+### Keep missing inputs visible in burn reports (S, 28 December)
 
-### A place is looked up, not assumed: ask what decides it, and say so when nothing does (M, 27 December)
+With `tracked-exclusive`, plain `burn` and `burn --audit` mark a missing file’s row as stale. Report the missing input so readers know to restore it. Both writing modes already refuse the edit and keep the row.
 
-**Need.** The Python reader assumes `python3` and tests under `ci` or `tests`. Rust discovery assumes `src` and `tests`, and projection and indexing assume `src/lib.rs`. The path guard and inventory walk assume `.git`. Installed help names a source README and the running image lookup assumes `/proc/self/exe`.
+### Let a printed repair run as it stands (S, 28 December)
 
-**Change.** Check each choice against the interpreter selection, package manifest, repository metadata or installation that decides it. Explain any fallback when there is no authority.
+A repair pasted into a terminal can fail because the command needs redirected JSON. Give every printed repair an output destination or let a person run it directly.
 
-**Done when.** Fixtures cover alternate locations and the ordinary layout, and installed help leads to a reachable guide.
+### Ask what decides each location (M, 27 December)
 
-### Limit refusals to the directory that failed (S, 27 December)
+**Need.** Conventional roots can miss packages, tests and installed documentation.
 
-An unreadable directory can stop every publication or maintenance pair. Have `assemble` and `burn` name the affected work and let independent work proceed. Test both outcomes together.
+**Change.** Decide Python test roots in inventory policy. Apply Rust census conventions relative to each member and consult library targets for projection and indexing. Distinguish Git stores from reserved names, including nested markers. Give installed help a reachable guide. Retain explicit digest absence without a reliable running-image handle.
 
-- A link to an untracked file inside the project can bring its text into a report. Decide whether the destination must also belong to the tracked set.
-- `application.rs:343` asks whether any package claims a missing file. Use the actual reader’s selection so a file nobody reads cannot stop a report.
-- `legacy_profile.rs:81` finds the first `src` in the whole path. Look for it relative to the owning package.
-- Have the `fix --write` refusal name the file that would mix changes.
-- Explain in the package guide that the walk skips a `.git` below the root.
+**Done when.** Alternate layouts and ordinary defaults have witnesses and installed help works away from source.
 
-### Bound stack use in the path matcher (M, 26 December)
+### Limit refusals to dependent work (M, 27 December)
 
-**Need.** The ordinary `*PATHCHAR` pattern can abort the process. On Linux x86-64, a scratch call to `AbnfPattern::admits_path` with 200-byte directory steps first overflowed at 13,072 bytes on a 2 MiB release thread and 52,394 on 8 MiB. Debug thresholds were 1,676 and 6,717 bytes respectively. Each preceding length matched.
+**Need.** A directory failure can stop independent publications or maintenance pairs.
 
-**Change.** Move repetition off the call stack in the grammar engine. Bound the work and surface any refusal to the caller.
+**Change.** Use actual reader selection for missing inputs. Decide tracked link destination membership. Fix package-relative legacy classification, name the conflicting file in fix --write and explain nested Git exclusions.
 
-**Done when.** A tracked path or a long repetition produces a match, a mismatch or a finding without a stack overflow at these boundaries.
+**Done when.** A mixed fixture names affected work, permits independent results and excludes irrelevant failures.
 
-### Measure the same work before optimizing (S, 25 December)
+### Make failed reads hard to discard (M, 26 December)
 
-**Need.** Under load, 0.30.1 used about 60% less processor time than 0.28.0. A further gain in 0.34.0 is not established.
+**Need.** A tuple permits a caller to take partial data silently.
 
-**Change.** Repeat three serial comparisons on identical inputs before choosing the next bottleneck. Measure the full gate and its test portion before and after the changes below.
+**Change.** Require an explicit decision before extracting values from test, to-do and citation reads. Distinguish complete answers from judgments that carry findings.
 
-**Done when.** The comparison reports median user CPU and wall time separately, identifies the largest remaining cost and verifies equivalent results.
-
-### Make callers account for failed reads (M, 26 December)
-
-**Need.** A caller can still destructure a reader’s pair and discard every failure while using the partial value.
-
-**Change.** Give the existing readers a result whose value can be taken only after handling failures. Preserve the distinction between whole answers and judgments that report defects while continuing. Start with the shared test, to-do and citation reads.
-
-**Done when.** Dropping the failure side of a tuple no longer yields usable data. A one-time failure reaches each dependent result, even if a later read succeeds.
+**Done when.** One-time failure reaches every dependent result despite later success. Exercise failed report publication and reconcile promised finding order and label tuple documentation with the implementation.
 
 ### Make the file census predictable (S, 28 September)
 
-**Need.** The file census leaves callers unable to compare its duration with other judgments.
+**Need.** Direct timing and completion records should be comparable.
 
-**Change.** Keep CLI fixtures for missing tracked inputs, a traversal error with its cause, empty lines, each lone output option, aliased paths and a nonempty stamp. Exercise `fmt` without `--check`, `assemble --write` and a lone `--write-stamp`. Reuse the timed result and completion log in direct mode. Keep elapsed time out of build artifacts.
+**Change.** Reuse the timed answer in direct mode. Retain missing and aliased inputs, traversal cause, empty lines, lone output options, nonempty stamp, fmt and assemble writes in CLI coverage.
 
-**Done when.** Direct elapsed_micros matches the completion record. Equal build inputs produce byte-identical reports.
+**Done when.** Direct elapsed_micros matches completion and repeated build artifacts agree byte for byte.
 
-### Shorten the package guide and consolidate references (M, 25 December)
+### Shorten the guide (M, 25 December)
 
-**Need.** The area register and detailed policy material interrupt the author’s route through a first check. Historical design instructions can be mistaken for current practice.
+**Need.** Reference material interrupts a first check.
 
-**Change.** Aim for 2,200–2,600 words in the package README. Keep first check, authoring, regeneration, participation, debt, output and licence. Move the area register with every anchor and stake to package docs/areas.md. Put build inputs and public-pack rules in docs/build-inputs.md and extended reader, policy, import and formatter cases in docs/reference.md under the same package. Keep help anchors on guide summaries. Cover activated versus whole-plan coverage, root reach, how the tracked set affects file citations, observation modes and build timing.
+**Change.** Aim for 2,200–2,600 words covering first check, authoring, regeneration, participation, debt, output and licence. Move the area register, build inputs and extended examples into package docs/areas.md, docs/build-inputs.md and docs/reference.md. Cover coverage scopes, tracked reach, observations and build timing. Consolidate refusal-locations into allowance-maintenance and own-policies into test-claims. Preserve export-prefix examples and rename rationale before retiring it. Account for legacy-and-housekeeping recommendations. Keep refused-patterns, span-observation and historical performance evidence.
 
-Fold refusal-locations into allowance-maintenance and own-policies into test-claims. Preserve labelled decisions. Retire export-prefix after moving its examples and retaining the rename rationale in the registry contract. Retire legacy-and-housekeeping after accounting for open recommendations. Keep refused-patterns, span-observation and versioned performance evidence. Link to the contract for normative rules and the changelog for migrations.
-
-**Done when.** Clean examples run, links and fragments resolve, moved labels occur once, the package includes the new pages and area coverage is unchanged.
-
-### Keep special files from blocking checkout reads (S, 25 December)
-
-**Need.** A pipe replacing a path under `git-tracked` or `as-written` can block a read indefinitely.
-
-**Change.** Check file type before opening selected paths in those modes.
-
-**Done when.** A pipe produces a finite finding instead of hanging.
-
-### Align fallback package naming (S, 25 December)
-
-**Need.** `adoption.rs` derives names differently when the optional owner naming file is absent.
-
-**Change.** Reuse the effective owner derivation shared by planning and matrices.
-
-**Done when.** The same package derives one owner in all three readers.
+**Done when.** Examples work, labelled decisions, stakes and anchors survive once, help links resolve and packaging includes the pages with unchanged area coverage.
 
 ### Parse table rows once (S, 25 December)
 
-**Need.** `validate_table_rows` parses masked Markdown twice before serialization parses it again.
+**Need.** Row validation repeats masked parsing.
 
-**Change.** Reuse one parsed table traversal for row validation and formatting.
+**Change.** Share the traversal with serialization if formatter measurements justify it.
 
-**Done when.** Formatting keeps the same bytes and rejects the same bad rows with fewer parses.
+**Done when.** Parse counts fall with identical rendered bytes and refusal locations.
 
-### Read each Python file once (M, 8 December)
+### Share original Python scans (M, 8 December)
 
-**Need.** Setup, test discovery and citation checking can each start an interpreter for the same file.
+**Need.** Readiness, test discovery and citation reading repeat work.
 
-**Change.** Share one original scan across consumers. Keep verification of rewritten candidates separate.
+**Change.** First establish shared input identity and the effect on one-time failures. Keep rewritten candidate verification independent.
 
-**Done when.** Counters show one original parse per selected file and reader failures remain visible.
+**Done when.** Each identical selected original parses once without suppressing a dependent failure.
 
-### Skip fully ignored directories (M, 25 September)
+### Prune fully ignored trees (M, 25 September)
 
-**Need.** A check can walk an entire build tree before discarding its contents.
+**Need.** Build output can enlarge traversal.
 
-**Change.** Prune only when the ignore rule covers every descendant and the tracked set has no entry below the directory.
+**Change.** Measure a large ignored tree. Prune only with proven descendant coverage and no tracked descendant.
 
-**Done when.** Adding ignored build output leaves traversal work unchanged, while partial matches and missing tracked files still get checked.
+**Done when.** Extra ignored output costs no walk while partial matches and missing tracked files remain visible.
 
-### Format only selected documents (M, 6 November)
+### Format participating documents (M, 6 November)
 
-**Need.** A whole-tree format can rewrite archives and third-party documents.
+**Need.** A directory request can rewrite archives and vendor material.
 
-**Change.** Add `fmt --root` using the existing plan to select participating Markdown. Preserve explicit path mode.
+**Change.** Offer fmt --root from plan selection alongside explicit paths.
 
-**Done when.** Preview and write select identical paths, excluded files remain untouched and traversal errors still fail.
+**Done when.** Preview and write agree, exclusions remain untouched and traversal errors fail.
 
-### Retire duplicate test implementations (L, 25 December)
+### Align fallback names (S, 25 December)
 
-**Need.** Maintaining two versions of old readers makes changes harder to review.
+**Need.** Adoption can disagree with planning without the optional naming file.
 
-**Change.** Move useful predecessor assertions to tests of the current plan before removing retiring functions and superseded carrier code. Remove stale dead-code allowances, reconcile promised finding order with output, correct the label tuple-order comment and test failed report publication.
+**Change.** Share effective owner derivation with matrices and planning.
 
-**Done when.** The old implementations have no remaining callers, each distinct behavior retains a witness and the gate comparison records the effect.
+**Done when.** All three agree for the same package without that file.
 
-### Verify the release archive and the extracted tree (M, 25 December)
+### Verify release archives and extracted trees (M, 25 December)
 
-**Need.** The source archive check has stopped at `burn_evidence` since 0.32.0, and a missing Meson installation prevents testing the extracted tree.
+**Need.** Archive evidence has stopped at burn_evidence since 0.32.0 and extracted acceptance needs Meson.
 
-**Change.** Reproduce the archive failure, repair the failing evidence step and run the existing acceptance checks with Meson available.
+**Change.** Reproduce and repair evidence collection in release work, then run acceptance with Meson. Keep required release checks in force.
 
-**Done when.** The same release passes cut, replay, archive verification and extracted-tree acceptance with recorded results.
+**Done when.** The same release passes cut, replay, archive and extracted acceptance.
 
 ## On request
+
+- **Export statement text by kind (28 December).** Optionally include each selected statement's text from its label definition up to the next label definition or heading, or EOF, for statement-by-statement release comparison.
 
 - **Export by owner.** A read failure for an unrelated owner can block `export --owner`. Limit refusal to failures that can affect the selected registry, including shared sources, and test that a failed read for the requested owner still preserves the previous result.
 
@@ -148,12 +120,22 @@ Fold refusal-locations into allowance-maintenance and own-policies into test-cla
 
 ## Declined
 
+- Compiling a byte regex for every path rule raised median check time on a large tools checkout from 2.716 to 4.430 seconds in three runs each on 28 December 2026.
+
 - Reporting a bare pipe in a table's code span would flag literal code. Five repositories measured on 26 December contain no such case and 27 escaped pipes. The package guide shows authors how to write `\|` because GitHub splits a cell at a bare pipe.
+
 - Checking installed-document reachability belongs with publication because only that step sees all destinations.
+
 - Checking citations in fences would reject examples that illustrate invalid syntax.
+
 - Generating routes to invariants in contributing guides would omit the reasons to read particular rules first.
+
 - Detecting deleted headings would require guessing whether an uncited heading disappeared deliberately.
+
 - Checking internal identifiers in commit messages belongs with publication because a checkout may lack history. `labels.refused-patterns` already covers tracked prose.
+
 - Requiring every paragraph or display to mint a label would turn explanations into separate claims.
+
 - Treating letter-suffixed numbers as list markers would change the parser’s interpretation of ordinary prose.
+
 - Imposing reader and grammar limits needs evidence of a workload that warrants them.

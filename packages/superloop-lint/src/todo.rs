@@ -67,19 +67,13 @@
 //! | [`reads_a_block_comments_continuation_leaders`] | todo | A block comment's decorative continuation leaders are resolved away before a line is read, so a notice written in the middle of a formatted block is found and its summary does not begin with the decoration. |
 
 use std::collections::BTreeMap;
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-#[cfg(test)]
-use crate::census::{CENSUSED_DIRECTORIES, collect_rust_sources};
 use crate::comment::{LEADERS, comment_regions};
 use crate::finding::{Finding, Location};
 use crate::label::Label;
-#[cfg(test)]
-use crate::plan::CorpusPlan;
 use crate::plan::ProfileSource;
 use crate::profile::{ACUTE, code_spans};
 use crate::workspace::Package;
@@ -614,55 +608,6 @@ impl TodoCensus {
     pub const fn files_scanned(&self) -> usize {
         self.files_scanned
     }
-}
-
-/// Take the todo census of every package of a workspace.
-#[must_use]
-#[cfg(test)]
-pub fn take_todo_census(
-    root: &Path,
-    packages: &[Package],
-    corpus: &CorpusPlan,
-) -> (TodoCensus, Vec<Finding>) {
-    let mut census = TodoCensus::default();
-    let mut findings = Vec::new();
-    let mut seen = BTreeSet::new();
-
-    for package in packages {
-        let mut paths = Vec::new();
-
-        for directory in CENSUSED_DIRECTORIES {
-            collect_rust_sources(corpus, &package.directory().join(directory), &mut paths);
-        }
-
-        paths.sort();
-
-        for path in paths {
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-
-            let text = match crate::observation::destination::read_text(root, &root.join(&path)) {
-                Ok(text) => text,
-                Err(error) => {
-                    findings.push(Finding::TraversalFailure {
-                        path: crate::pattern::display_path(&path),
-                        message: error.to_string(),
-                    });
-                    continue;
-                }
-            };
-
-            census.files_scanned += 1;
-
-            let (notices, orphans) = scan_todos(package.name(), &path, &text);
-
-            census.notices.extend(notices);
-            findings.extend(orphans);
-        }
-    }
-
-    (census, findings)
 }
 
 /// Take the to-do census from the execution plan's finite source projection.

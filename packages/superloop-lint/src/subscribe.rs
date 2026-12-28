@@ -33,7 +33,7 @@
 //! | [`a_multiply_accounted_path_is_not_governed`] | subscribe | A path more than one row accounts is not governed, because choosing between the rows would be the priority rule the declared partition deliberately does not have. |
 //! | [`an_instanced_pair_does_not_subscribe`] | subscribe | A pair carrying a set entry does not activate a singleton projection policy, so a family deployment cannot stand in for the policy's own activation. |
 //! | [`another_policys_activation_does_not_subscribe`] | subscribe | An owner's activation of one projection policy does not subscribe it to another, so the three family members are consulted one by one. |
-//! | [`planned_activation_matches_the_current_constructor`] | plan | The compiled activation projection gives the same routing answers as the constructor it replaces, including paths absent from the materialized corpus and paths the declared partition cannot attribute. |
+//! | [`activation_routes_only_unique_active_paths`] | plan | Only a uniquely owned path under an active owner receives the policy. |
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -146,11 +146,9 @@ impl<'a> Subscription<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::path::Path;
 
     use crate::declaration::AbnfPattern;
-    use crate::pattern::BytePath;
     use crate::plan::ActivationPlan;
     use crate::snapshot::{OwnerRow, Pair};
 
@@ -281,37 +279,12 @@ mod tests {
         assert!(!subscription.governs(Path::new("packages/orchard/src/lib.rs")));
     }
 
-    fn retiring_governs(
-        partitions: &[OwnerRow],
-        pairs: &[Pair],
-        policy: &str,
-        path: &Path,
-    ) -> bool {
-        let Some(candidate) =
-            crate::pattern::path_bytes(path).and_then(|bytes| BytePath::from_bytes(bytes).ok())
-        else {
-            return false;
-        };
-        let owners: BTreeSet<&str> = pairs
-            .iter()
-            .filter(|pair| pair.policy == policy && pair.family.is_none())
-            .map(|pair| pair.owner.as_str())
-            .collect();
-        let mut rows = partitions
-            .iter()
-            .filter(|row| row.pattern.admits_path(&candidate));
-
-        matches!((rows.next(), rows.next()), (Some(row), None) if owners.contains(row.owner.as_str()))
-    }
-
-    /// The compiled activation projection gives the same routing answers as
-    /// the constructor it replaces, including paths absent from the materialized
-    /// corpus and paths the declared partition cannot attribute.
+    /// Only a uniquely owned path under an active owner receives the policy.
     ///
-    /// ´claim:plan:activation-agrees-with-retiring-constructor´
-    /// ´test:unit:planned-activation-matches-the-current-constructor´
+    /// ´claim:plan:activation-routes-only-unique-active-paths´
+    /// ´test:unit:activation-routes-only-unique-active-paths´
     #[test]
-    fn planned_activation_matches_the_current_constructor() {
+    fn activation_routes_only_unique_active_paths() {
         let mut partitions = partitions();
         partitions.push(row("orchard-again", "ORCHARD", "packages/orchard/overlap"));
         let pairs = pairs();
@@ -324,10 +297,10 @@ mod tests {
             Path::new("packages/orchard/overlap/README.md"),
         ];
 
-        for candidate in candidates {
+        for (candidate, expected) in candidates.into_iter().zip([true, false, false, false]) {
             assert_eq!(
                 planned.governs(candidate),
-                retiring_governs(&partitions, &pairs, POLICY, candidate),
+                expected,
                 "routing of {candidate:?}"
             );
         }

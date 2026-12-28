@@ -714,16 +714,14 @@ mod tests {
 
     use super::{absent_edge, derive_reach, import_obstacle, verify_layers};
     use crate::adoption::{Owner, index_adoption};
-    use crate::carrier::index_carrier;
     use crate::code::CodeSurface;
     use crate::engine::analyze;
     use crate::finding::Finding;
     use crate::occurrence::Syntax;
-    use crate::plan::{CorpusPlan, WorkspacePlan};
+    use crate::plan::WorkspacePlan;
     use crate::registry::fixture_kind_registry;
     use crate::roster::OwnerNames;
     use crate::snapshot::ReachRow;
-    use crate::universe::UniverseKind;
     use crate::workspace::Package;
 
     fn write(root: &Path, relative: &str, text: &str) {
@@ -762,10 +760,6 @@ mod tests {
         WorkspacePlan::compile(root).packages().to_vec()
     }
 
-    fn corpus(root: &Path) -> CorpusPlan {
-        CorpusPlan::compile(root, UniverseKind::AsWritten, &[])
-    }
-
     fn declared_rows(extra: &[(&str, &str)]) -> Vec<ReachRow> {
         [
             ("PROJECTA", "ALPHA"),
@@ -801,7 +795,9 @@ mod tests {
         )
         .with_declared_owners(&declared, None)
         .with_path_owners(path_owners);
-        let (sources, _carrier_findings) = index_carrier(root, &corpus(root)).read();
+        let (sources, _carrier_findings) = crate::test_support::projection_plan(root)
+            .labels()
+            .read(root);
         let analysis = analyze(&adoption, &sources, &CodeSurface::default());
         let engine_codes = analysis.findings().iter().map(Finding::code).collect();
         let (_counts, findings) = verify_layers(
@@ -849,7 +845,9 @@ mod tests {
                 Owner::new("GUIDE"),
             ),
         ]);
-        let (sources, _) = index_carrier(root.path(), &corpus(root.path())).read();
+        let (sources, _) = crate::test_support::projection_plan(root.path())
+            .labels()
+            .read(root.path());
         let analysis = analyze(&adoption, &sources, &CodeSurface::default());
         let reach = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
         assert_eq!(
@@ -957,7 +955,9 @@ mod tests {
         )
         .with_declared_owners(&["ROOT".into(), "ALPHA".into()], Some("ROOT"))
         .with_path_owners([(Path::new("docs/root.md").to_path_buf(), Owner::new("ROOT"))]);
-        let (sources, _) = index_carrier(root.path(), &corpus(root.path())).read();
+        let (sources, _) = crate::test_support::projection_plan(root.path())
+            .labels()
+            .read(root.path());
         let analysis = analyze(&adoption, &sources, &CodeSurface::default());
         let (_, missing) = verify_layers(
             &crate::plan::WorkspacePlan::compile(root.path()),
@@ -1266,7 +1266,9 @@ mod tests {
             "index",
         )
         .with_declared_owners(&["POLICY".to_owned()], None);
-        let (sources, _carrier_findings) = index_carrier(root.path(), &corpus(root.path())).read();
+        let (sources, _carrier_findings) = crate::test_support::projection_plan(root.path())
+            .labels()
+            .read(root.path());
         let analysis = analyze(&adoption, &sources, &CodeSurface::default());
         let reach = derive_reach(&crate::plan::WorkspacePlan::compile(root.path()), &adoption);
         assert_eq!(analysis.imports().len(), 1);

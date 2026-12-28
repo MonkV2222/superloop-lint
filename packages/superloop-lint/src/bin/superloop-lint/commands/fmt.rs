@@ -27,7 +27,8 @@ pub fn run_fmt(
             tracing::info!(target: "superloop_lint",
                 path = change.path,
                 elapsed_micros = change.elapsed_micros,
-                "markdown would change"
+                line = change.line,
+                "markdown would change at line {}. {}", change.line, repair_command(change)
             );
         } else {
             tracing::info!(target: "superloop_lint",
@@ -109,6 +110,17 @@ pub fn run_fmt(
         ExitCode::from(FINDINGS)
     } else {
         output::ExitClass::Success.exit_code()
+    }
+}
+
+fn repair_command(change: &superloop_lint::FormatChange) -> String {
+    if change.repair.is_some() {
+        format!(
+            "Run superloop-lint fmt -- '{}'",
+            change.path.replace('\'', "'\\''")
+        )
+    } else {
+        "Run superloop-lint fmt with the original file name".to_owned()
     }
 }
 

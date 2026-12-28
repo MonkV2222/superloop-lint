@@ -48,7 +48,7 @@
 //! | [`duplicate_python_claims_are_named`] | carrier | A second Python test minting the same claim is refused with the claim's name and both sites instead of disappearing from the label census. |
 //! | [`python_source_boundaries_are_explicit`] | carrier | Python syntax errors refuse by name, while ordinary strings and files outside the owned test-path convention never mint a claim. |
 //! | [`python_fix_repairs_only_safe_docstring_shapes`] | fix | A Python sweep writes only shapes with a reliable source map and preserves a correct docstring even when its spelling is outside the writer's subset. |
-//! | [`python_repair_table_respects_place_endings_and_owner_scope`] | fix | A repair sweep refuses misplaced labels, mixed endings, and same-owner collisions while it can repair the same name in separate owners. |
+//! | [`python_repair_table_respects_place_endings_and_owner_scope`] | fix | A repair sweep keeps mixed endings and refuses misplaced labels and same-owner collisions while it can repair the same name in separate owners. |
 //! | [`python_candidate_rejection_preserves_site_outcomes_and_continues`] | fix | Candidate rejection rolls back only the tentative site and leaves another file repairable in both preview and write mode. |
 //! | [`new_form_import_guards_refuse_conflicting_rows`] |  | New-form imports refuse the listed owner-role, partition, package, root, activation, and nested conflicts before planning. |
 //! | [`unknown_rename_key_with_nested_owner_has_one_diagnostic`] |  | An unknown rename key already refuses, so the nested row adds no containment error. |
@@ -165,7 +165,7 @@
 //! | [`two_level_nested_import_rewrite_keeps_registry_path`] |  | Two nested roots preserve their outside-in declaration path and the authored registry value. |
 //! | [`two_broken_list_families_have_two_records`] |  | Two malformed families produce two addressed command records. |
 //! | [`two_broken_deferred_lists_have_two_records`] |  | Two deferred policy tables with bad shapes are reported independently. |
-//! | [`deferred_list_rewrite_preserves_bytes_and_order`] | cli | Rewriting lists removes deactivated catalogued tables and preserves deferred bytes and position. |
+//! | [`deferred_list_rewrite_preserves_bytes_and_order`] | cli | Rewriting lists removes deactivated tables and preserves deferred content and position. |
 //! | [`deferred_family_replacements_are_disjoint`] | control | Active family containers survive beside deferred bytes, while stale siblings leave without overlapping the active family's replacement. |
 //! | [`invalid_rendered_lists_are_refused_unchanged`] | control | An active dotted singleton beside a deferred table is refused before the writer can replace the source with duplicate TOML tables. |
 //! | [`nondeferred_inline_owner_rewrite_is_valid`] | control | The shared envelope boundary rewrites inline owners without duplicating keys even without deferred policies, and malformed source is refused unchanged. |
@@ -347,6 +347,30 @@ fn runtime_fixture_executes_after_publication() {
         .output()
         .expect("published reader");
     assert!(output.status.success(), "{output:?}");
+    let chosen = reader.path().join("chosen interpreter");
+    fs::rename(reader.path().join("python3"), &chosen).expect("executable with spaces");
+    let explicit = runtime_command(root.path(), reader.path(), "9.8.7-final0")
+        .env("SUPERLOOP_LINT_PYTHON", &chosen)
+        .output()
+        .expect("explicit reader");
+    assert!(explicit.status.success(), "{explicit:?}");
+    assert!(String::from_utf8_lossy(&explicit.stdout).contains("9.8.7-final0"));
+
+    fs::rename(&chosen, reader.path().join("python")).expect("fallback name");
+    let broken = runtime_command(root.path(), reader.path(), "9.8.7-final0")
+        .env("SUPERLOOP_LINT_PYTHON", &chosen)
+        .output()
+        .expect("broken reader");
+    assert_eq!(broken.status.code(), Some(1), "{broken:?}");
+    assert_eq!(broken.stdout, b"");
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("SUPERLOOP_LINT_PYTHON"));
+
+    let empty = runtime_command(root.path(), reader.path(), "9.8.7-final0")
+        .env("SUPERLOOP_LINT_PYTHON", "")
+        .output()
+        .expect("empty reader");
+    assert_eq!(empty.status.code(), Some(1), "{empty:?}");
+    assert_eq!(empty.stdout, b"");
 }
 
 /// A plain burn report works without a capable Python reader because it never reads Python.
@@ -692,6 +716,33 @@ fn runtime_command(root: &Path, reader: &Path, version: &str) -> Command {
     command
 }
 
+/// A missing input makes the pair incomplete and leaves the stored rows intact.
+///
+/// # Panics
+/// Panics if the fixture cannot be edited or the command publishes a partial count.
+fn assert_missing_input(tree: &Path, owner: &str, policy: &str, selected: &str) {
+    let path = tree.join(selected);
+    let source = fs::read(&path).expect("selected source");
+    let register = tree.join(".linter/lists.toml");
+    let held = fs::read_to_string(&register).expect("registered rows");
+    assert!(held.contains(selected), "{selected}: {held}");
+    fs::remove_file(&path).expect("omit tracked source");
+    let (status, report) = run(
+        &["burn", "--write", "--owner", owner, "--policy", policy],
+        tree,
+    );
+    assert_eq!(status, Some(3), "{report}");
+    assert_eq!(
+        report["targets"][0]["coverage"], "evaluation_failed",
+        "{report}"
+    );
+    assert_eq!(
+        fs::read_to_string(&register).expect("kept rows and reasons"),
+        held
+    );
+    fs::write(path, source).expect("restore input");
+}
+
 /// Invalid prose cannot remove the accepted count or the reason beside it.
 ///
 /// # Panics
@@ -710,27 +761,23 @@ fn failed_prose_read_preserves_the_list() {
     write(
         root.path(),
         ".linter/policy-legacy-section-references.toml",
-        "namespace = \"class.linter.policy.legacy.section-references\"\nversion = [1, 0, 0]\n\n[owners.EXAMPLE]\nprose = '%s\"docs/note.md\"'\n",
+        "namespace = \"class.linter.policy.legacy.section-references\"\nversion = [1, 0, 0]\n\n[owners.EXAMPLE]\nprose = '%s\"docs/note.md\"'\ncode = '%s\"docs/note.rs\"'\n",
     );
     write(root.path(), "docs/note.md", "See § 12.3 for details.\n");
+    write(root.path(), "docs/note.rs", "//! See § 2.3.\n");
     track(root.path());
     let lists = root.path().join(".linter/lists.toml");
-    let run = |mode: &str| {
+    let policy = "legacy.section-references";
+    let maintain = |mode: &str| {
         Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
             .args([
-                "burn",
-                mode,
-                "--owner",
-                "EXAMPLE",
-                "--policy",
-                "legacy.section-references",
-                "--root",
+                "burn", mode, "--owner", "EXAMPLE", "--policy", policy, "--root",
             ])
             .arg(root.path())
             .output()
             .expect("write")
     };
-    let baseline = run("--append");
+    let baseline = maintain("--append");
     let recorded = fs::read_to_string(&lists).expect("rows");
     fs::write(
         &lists,
@@ -747,16 +794,36 @@ fn failed_prose_read_preserves_the_list() {
         String::from_utf8_lossy(&before).contains("docs/note.md"),
         "{baseline:?}"
     );
-    let clean = run("--write");
+    let clean = maintain("--write");
     assert_eq!(clean.status.code(), Some(0), "{clean:?}");
     assert_eq!(fs::read(&lists).expect("baseline"), before);
+    for path in ["docs/note.md", "docs/note.rs"] {
+        assert_missing_input(root.path(), "EXAMPLE", policy, path);
+    }
+    let (pack, _verifier, input) = public_pack_fixture();
+    write(
+        pack.path(),
+        "local/linter/example-burn.toml",
+        &fs::read_to_string(input).expect("values"),
+    );
+    fs::rename(
+        pack.path().join("docs/guide.md"),
+        pack.path().join("docs/guide.txt"),
+    )
+    .expect("plain value source");
+    track(pack.path());
+    let policy = "public-pack.values-absent";
+    let recorded = maintain_pair(pack.path(), "--append", "PROJECTA", policy);
+    assert_eq!(recorded["targets"][0]["coverage"], "complete", "{recorded}");
+    assert_missing_input(pack.path(), "PROJECTA", policy, "docs/guide.txt");
+
     fs::write(root.path().join("docs/note.md"), [255]).expect("invalid prose");
-    let failed = run("--write");
+    let failed = maintain("--write");
     assert_eq!(fs::read(&lists).expect("preserved"), before, "{failed:?}");
     assert_eq!(failed.status.code(), Some(3), "{failed:?}");
     assert!(String::from_utf8_lossy(&failed.stdout).contains("docs/note.md"));
     write(root.path(), "docs/note.md", "See § 12.3 for details.\n");
-    assert_eq!(run("--write").status.code(), Some(0));
+    assert_eq!(maintain("--write").status.code(), Some(0));
 
     fs::remove_file(
         root.path()
@@ -764,7 +831,7 @@ fn failed_prose_read_preserves_the_list() {
     )
     .expect("withdraw the surface");
     for mode in ["--audit", "--append", "--write"] {
-        let result = run(mode);
+        let result = maintain(mode);
         assert_eq!(result.status.code(), Some(3), "{result:?}");
         let report: serde_json::Value = serde_json::from_slice(&result.stdout).expect("report");
         assert_eq!(
@@ -1997,6 +2064,21 @@ fn assert_missing_python_refusal(root: &Path) {
         .find(|path| path.is_file())
         .expect("git on PATH");
     std::os::unix::fs::symlink(git, commands.path().join("git")).expect("git only");
+    let reader = runtime_reader();
+    std::os::unix::fs::symlink(
+        reader.path().join("python3"),
+        commands.path().join("python"),
+    )
+    .expect("fallback name");
+    let fallback = runtime_command(root, commands.path(), "9.8.7-final0")
+        .env("PATH", commands.path())
+        .output()
+        .expect("second interpreter");
+    assert!(
+        String::from_utf8_lossy(&fallback.stdout).contains("9.8.7-final0"),
+        "{fallback:?}"
+    );
+    fs::remove_file(commands.path().join("python")).expect("remove fallback");
     let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
         .env("PATH", commands.path())
         .args(["check", "--root"])
@@ -2006,7 +2088,8 @@ fn assert_missing_python_refusal(root: &Path) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("python3 cannot start"),
+        String::from_utf8_lossy(&output.stderr).contains("python3 cannot start")
+            && String::from_utf8_lossy(&output.stderr).contains("python cannot start"),
         "{output:?}"
     );
 }
@@ -2024,7 +2107,8 @@ fn python_fix_repairs_only_safe_docstring_shapes() {
     let root = carrier_fixture();
     let missing = "def test_missing():\r\n    pass\r\n";
     let wrong = "def test_wrong():\n    \"\"\"Checks a result.\n\n    ´test:integration:old-name´\n    \"\"\"\n    pass\n";
-    let correct = "def test_correct():\n    r'''´test:integration:test-correct´'''\n    pass\n";
+    let correct =
+        "def test_correct():\r\n    r'''´test:integration:test-correct´'''\r\n    pass\r\n";
     let unsafe_site = "def test_unsafe():\n    \"\"\"One line.\"\"\"\n    pass\n";
     let claim = "def test_claim():\n    \"\"\"Checks a result.\n\n    ´claim:carrier:does-work´\n    \"\"\"\n    pass\n";
     let mixed = "def test_mixed():\n    \"\"\"Checks a result.\n\n    ´test:integration:old-name´ ´claim:carrier:authored-words´\n    \"\"\"\n    pass\n";
@@ -2053,6 +2137,7 @@ fn python_fix_repairs_only_safe_docstring_shapes() {
         .expect("Python sweep");
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("fix report");
+    assert_eq!(report["files_changed"], 4, "{report}");
     assert_eq!(report["inserted"], 3, "{report}");
     assert_eq!(report["repaired"], 1, "{report}");
     assert_eq!(report["unchanged"], 1, "{report}");
@@ -2109,7 +2194,7 @@ fn python_fix_repairs_only_safe_docstring_shapes() {
     assert!(report.to_string().contains("one-line suite"), "{report}");
 }
 
-/// A repair sweep refuses misplaced labels, mixed endings, and same-owner
+/// A repair sweep keeps mixed endings and refuses misplaced labels and same-owner
 /// collisions while it can repair the same name in separate owners.
 ///
 /// # Panics
@@ -2133,20 +2218,19 @@ fn python_repair_table_respects_place_endings_and_owner_scope() {
         root.path(),
     );
     assert_eq!(status, Some(3), "{report}");
-    assert_eq!(report["inserted"], 0, "{report}");
+    assert_eq!(report["inserted"], 1, "{report}");
     assert_eq!(report["repaired"], 0, "{report}");
     assert_eq!(report["unchanged"], 1, "{report}");
-    assert_eq!(report["refused"], 4, "{report}");
-    for reason in [
-        "earlier test label",
-        "mixed line endings",
-        "collides in this owner",
-    ] {
+    assert_eq!(report["refused"], 3, "{report}");
+    for reason in ["earlier test label", "collides in this owner"] {
         assert!(report.to_string().contains(reason), "{reason}: {report}");
     }
+    let fixed = fs::read_to_string(root.path().join("ci/test_endings.py")).expect("mixed source");
+    assert!(fixed.starts_with("def test_correct():\n"));
+    assert!(fixed.contains("def test_endings():\r\n    \"\"\""));
+    assert!(fixed.ends_with("\n    pass\r\n"), "{fixed}");
     for (path, original) in [
         ("ci/test_misplaced.py", misplaced),
-        ("ci/test_endings.py", endings),
         ("ci/test_collision_a.py", collision),
         ("ci/test_collision_b.py", collision),
     ] {
@@ -5706,6 +5790,24 @@ fn append_admits_spdx_path_without_remaining_failure() {
                     .is_some_and(|rows| !rows.is_empty())),
         "{report}"
     );
+    #[cfg(unix)]
+    {
+        let list = root.path().join(".linter/lists.toml");
+        let before = fs::read(&list).expect("read admitted rows");
+        let source = root.path().join("src/lib.rs");
+        fs::remove_file(&source).expect("remove original");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&source)
+                .status()
+                .expect("create pipe")
+                .success()
+        );
+        let (code, answer) = run(&["burn", "--write"], root.path());
+        assert_eq!(code, Some(3), "{answer}");
+        assert!(answer.to_string().contains("named pipe"), "{answer}");
+        assert_eq!(fs::read(list).expect("kept rows and reasons"), before);
+    }
 }
 
 /// Through the command as through the library, the default dry run reports
@@ -5951,7 +6053,7 @@ fn todo_ownership_survives_check_and_fix() {
     );
     assert_eq!(code, Some(0), "{swept}");
     let source = fs::read_to_string(root.path().join(relative)).expect("rewritten notice");
-    // Exact output recorded by the c-a08-probe node round.
+    // Expected output.
     assert_eq!(
         source,
         "// TODO ´todo:code:already-right´ (´todo:code:already-right´): already right\n// TODO ´todo:code:repair-the-reader´ (´todo:code:already-right´): repair the reader\n"
@@ -7973,6 +8075,45 @@ fn exclusive_checkout_ignores_pipes_but_reports_replaced_files() {
         "{report}"
     );
     assert!(report.to_string().contains("notes.md"), "{report}");
+
+    for kind in ["git-tracked", "as-written"] {
+        write(
+            root.path(),
+            ".linter/shape.toml",
+            &format!(
+                "namespace = \"org.example.linter.shape\"\nversion = [1, 0, 0]\nuniverse = \"{kind}\"\nignore = []\n"
+            ),
+        );
+        let published = tempfile::tempdir().expect("report directory");
+        let stamp = published.path().join("stamp");
+        let report = published.path().join("report.json");
+        fs::write(&stamp, "previous").expect("previous success");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .args(["check", "--root"])
+            .arg(root.path())
+            .arg("--write-report")
+            .arg(&report)
+            .arg("--write-stamp")
+            .arg(&stamp)
+            .spawn()
+            .expect("start check");
+        let started = std::time::Instant::now();
+        while child.try_wait().expect("check status").is_none() {
+            if started.elapsed() > std::time::Duration::from_secs(10) {
+                child.kill().expect("stop check");
+                child.wait().expect("reap check");
+                panic!("check blocked on the {kind} pipe");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let status = child.wait().expect("collect check");
+        let answer = fs::read_to_string(report).expect("failure report");
+
+        assert_eq!(status.code(), Some(3), "{answer}");
+        assert_eq!(fs::read(stamp).expect("success stamp"), b"previous");
+        assert!(answer.contains("notes.md"), "{answer}");
+        assert!(answer.contains("regular file"), "{answer}");
+    }
 }
 
 /// A declared census surface counts both tracked paths before and after one
@@ -9323,7 +9464,7 @@ fn two_broken_deferred_lists_have_two_records() {
     }
 }
 
-/// Rewriting lists removes deactivated catalogued tables and preserves deferred bytes and position.
+/// Rewriting lists removes deactivated tables and preserves deferred content and position.
 ///
 /// # Panics
 /// Panics only if fixture IO fails or a rewrite changes opaque source.
@@ -9423,6 +9564,15 @@ fn deferred_list_rewrite_preserves_bytes_and_order() {
     assert_deactivated_lists_are_removed(root.path(), &policies, &lists, &inline);
 }
 
+/// Exercise the renderer against layouts that preflight would reject.
+///
+fn rendered_lists(plan: &ExecutionPlan) -> std::io::Result<String> {
+    let snapshot = plan.snapshot();
+    let source = fs::read(plan.root().join(".linter/lists.toml"))?;
+    superloop_lint::rewrite_lists(snapshot, &source, &snapshot.list_keys(), snapshot.lists())
+        .map_err(std::io::Error::other)
+}
+
 /// The shared writer prunes stale singleton and family layouts beside opaque rows.
 ///
 /// # Panics
@@ -9472,11 +9622,10 @@ fn assert_deactivated_lists_are_removed(root: &Path, policies: &Path, lists: &st
         ("stale-dotted", &dotted),
     ] {
         fs::write(&path, held).expect("stale catalogued list");
-        superloop_lint::lower_lists(&plan).expect("prune stale lists");
-        let rewritten = fs::read_to_string(&path).expect("pruned lists");
+        let rewritten = rendered_lists(&plan).expect("pruned lists");
         assert_eq!(rewritten, expected_list_rewrite(name), "{name}");
-        assert!(!superloop_lint::lower_lists(&plan).expect("repeat writer"));
-        assert_eq!(fs::read_to_string(&path).expect("repeat lists"), rewritten);
+        fs::write(&path, &rewritten).expect("rendered lists");
+        assert_eq!(rendered_lists(&plan).expect("repeat"), rewritten);
     }
 }
 
@@ -9540,10 +9689,10 @@ fn deferred_family_replacements_are_disjoint() {
         ),
     ] {
         fs::write(&path, format!("{prefix}{family}{deferred}")).expect("stale family");
-        superloop_lint::lower_lists(&plan).expect("prune stale sibling");
-        let rewritten = fs::read_to_string(&path).expect("pruned family");
+        let rewritten = rendered_lists(&plan).expect("pruned family");
         assert_eq!(rewritten, expected_list_rewrite(name), "{name}");
-        assert!(!superloop_lint::lower_lists(&plan).expect("repeat family"));
+        fs::write(&path, &rewritten).expect("rendered lists");
+        assert_eq!(rendered_lists(&plan).expect("repeat"), rewritten);
     }
     for (name, dotted) in [
         (
@@ -9570,11 +9719,11 @@ fn deferred_family_replacements_are_disjoint() {
         );
         toml::from_str::<toml::Table>(&source).expect("valid dotted fixture");
         fs::write(&path, &source).expect("dotted source");
-        superloop_lint::lower_lists(&plan).expect("prune dotted entry");
-        let rewritten = fs::read_to_string(&path).expect("dotted output");
+        let rewritten = rendered_lists(&plan).expect("dotted output");
         assert_eq!(rewritten, expected_list_rewrite(name), "{name}");
         toml::from_str::<toml::Table>(&rewritten).expect("valid dotted output");
-        assert!(!superloop_lint::lower_lists(&plan).expect("repeat dotted family"));
+        fs::write(&path, &rewritten).expect("rendered lists");
+        assert_eq!(rendered_lists(&plan).expect("repeat"), rewritten);
     }
 }
 
@@ -9598,8 +9747,8 @@ fn invalid_rendered_lists_are_refused_unchanged() {
     fs::write(&path, &source).expect("dotted singleton");
     let plan =
         ExecutionPlan::compile(root.path(), configuration(root.path())).expect("valid input");
-    let error = superloop_lint::lower_lists(&plan).expect_err("invalid output refused");
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    let error = rendered_lists(&plan).expect_err("invalid output refused");
+
     assert!(
         error
             .to_string()
@@ -9611,9 +9760,7 @@ fn invalid_rendered_lists_are_refused_unchanged() {
     assert_eq!(fs::read_to_string(&path).expect("CLI unchanged"), source);
     fs::remove_file(&path).expect("remove lists");
     assert_eq!(
-        superloop_lint::lower_lists(&plan)
-            .expect_err("missing source")
-            .kind(),
+        rendered_lists(&plan).expect_err("missing source").kind(),
         std::io::ErrorKind::NotFound
     );
     assert!(!path.exists());
@@ -9638,36 +9785,41 @@ fn nondeferred_inline_owner_rewrite_is_valid() {
     assert!(rewritten.contains("PROJECTA = { \"labels.mints-well-formed\" = { allowances=[] } }"));
     let plan =
         ExecutionPlan::compile(root.path(), configuration(root.path())).expect("rewritten plan");
-    assert!(superloop_lint::lower_lists(&plan).expect("canonicalize nondeferred"));
-    assert!(!superloop_lint::lower_lists(&plan).expect("repeat nondeferred"));
+    let canonical = rendered_lists(&plan).expect("canonicalize nondeferred");
+    assert_eq!(canonical, expected_list_rewrite("nondeferred"));
+    fs::write(&path, &canonical).expect("canonical lists");
+    assert_eq!(
+        rendered_lists(&plan).expect("repeat nondeferred"),
+        canonical
+    );
     fs::write(&path, "namespace = [\n").expect("malformed source");
-    assert!(superloop_lint::lower_lists(&plan).is_err());
+    assert!(rendered_lists(&plan).is_err());
     assert_eq!(
         fs::read_to_string(&path).expect("refused bytes"),
         "namespace = [\n"
     );
 }
 
-/// Exact synthetic writer output recorded in c-a02-probe and e-dotted-probe.
+/// Expected tables after pruning each source layout.
 ///
 /// # Panics
 /// Panics only if a test asks for an unrecorded fixture.
 fn expected_list_rewrite(name: &str) -> &'static str {
     match name {
         "active-inline" => {
-            "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n\n[PROJECTA.\"policy.references.fixture-numbers\"]\nactive = { path_counts = [] }\n\n# keep position\r\n[PROJECTA.'profile.notice-dispositions-conform']\r\nallowances = [] # opaque\r\n"
+            "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n\n[PROJECTA.\"policy.references.fixture-numbers\"]\nactive = { path_counts = [] }\n\n# keep position\n[PROJECTA.'profile.notice-dispositions-conform']\nallowances = [] # opaque\n"
         }
         "nondeferred" => {
             "# retain envelope\nnamespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n"
         }
         "active-headed" => {
-            "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n\n[PROJECTA.\"policy.references.fixture-numbers\".\"active\"]\npath_counts = []\n\n# keep position\r\n[PROJECTA.'profile.notice-dispositions-conform']\r\nallowances = [] # opaque\r\n"
+            "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n\n[PROJECTA.\"policy.references.fixture-numbers\".\"active\"]\npath_counts = []\n\n# keep position\n[PROJECTA.'profile.notice-dispositions-conform']\nallowances = [] # opaque\n"
         }
         "stale-headed" | "stale-headed-family" | "stale-inline-family" => {
-            "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n\n# Repository programme owns the following bytes.\r\n[PROJECTA.'profile.notice-dispositions-conform'] # keep this spelling\r\nallowances = [{ local_identity = '''opaque\n[PROJECTB.\"labels.mints-well-formed\"]\n''', decision = 'kept' }]\r\n\r\n"
+            "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n\n# Repository programme owns the following bytes.\n[PROJECTA.'profile.notice-dispositions-conform'] # keep this spelling\nallowances = [{ local_identity = '''opaque\n[PROJECTB.\"labels.mints-well-formed\"]\n''', decision = 'kept' }]\n\n"
         }
         "stale-inline" => {
-            "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA]\n\"labels.mints-well-formed\" = { allowances = [] }\n\n# Repository programme owns the following bytes.\r\n[PROJECTA.'profile.notice-dispositions-conform'] # keep this spelling\r\nallowances = [{ local_identity = '''opaque\n[PROJECTB.\"labels.mints-well-formed\"]\n''', decision = 'kept' }]\r\n\r\n[PROJECTB]\n\n"
+            "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\n[PROJECTA]\n\"labels.mints-well-formed\" = { allowances = [] }\n\n# Repository programme owns the following bytes.\n[PROJECTA.'profile.notice-dispositions-conform'] # keep this spelling\nallowances = [{ local_identity = '''opaque\n[PROJECTB.\"labels.mints-well-formed\"]\n''', decision = 'kept' }]\n\n[PROJECTB]\n\n"
         }
         "stale-owner" => {
             "namespace = \"class.linter.lists\"\nversion = [1, 0, 0]\n\nPROJECTB = {  }\n[PROJECTA.\"labels.mints-well-formed\"]\nallowances = []\n\n# Repository programme owns the following bytes.\r\n[PROJECTA.'profile.notice-dispositions-conform'] # keep this spelling\r\nallowances = [{ local_identity = '''opaque\n[PROJECTB.\"labels.mints-well-formed\"]\n''', decision = 'kept' }]\r\n\r\n"

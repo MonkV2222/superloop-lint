@@ -1168,11 +1168,22 @@ fn lowering_preserves_a_kept_reason() {
         "As §10.3 requires.\n",
         &format!("{{ path = \"{held}\", maximum = 3, kept = \"quotation\" }}"),
     );
+    let list = root.path().join(".linter/lists.toml");
+    let original = std::fs::read_to_string(&list).expect("lists");
+    std::fs::write(&list, original.replace('\n', "\r\n")).expect("CRLF lists");
     let loaded = snapshot(root.path());
     let plan = ExecutionPlan::compile(root.path(), Configuration::Present(Box::new(loaded)))
         .expect("fixture configuration");
-    assert!(crate::control::lower_lists(&plan).expect("the lowered list"));
+    let result = crate::control::maintain_generated_with_plan(
+        plan.control_write(),
+        crate::control::MaintenanceMode::Write,
+        &[],
+        &[],
+    );
+    assert!(matches!(result, crate::control::Control::Completed { .. }));
 
+    let bytes = std::fs::read_to_string(&list).expect("list after maintenance");
+    assert!(!bytes.replace("\r\n", "").contains('\n'));
     let lowered = snapshot(root.path());
     let Rows::PathCounts(rows) = &lowered.lists()[&pair()] else {
         panic!("the fixture declares a path-count row")
