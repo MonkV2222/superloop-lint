@@ -723,7 +723,7 @@ pub fn conform(
     tolerated: &BTreeSet<&BytePath>,
     errors: &mut Vec<Finding>,
 ) -> Vec<Finding> {
-    header_failures(root, parameters, governed, tolerated, errors)
+    header_failures(root, parameters, governed, tolerated, errors, |_| {})
         .into_iter()
         .map(|failure| failure.finding)
         .collect()
@@ -736,11 +736,21 @@ pub fn violating_paths<'a>(
     parameters: &Parameters,
     governed: &'a [Governed],
     errors: &mut Vec<Finding>,
+    read: &mut BTreeSet<BytePath>,
 ) -> BTreeSet<&'a BytePath> {
-    header_failures(root, parameters, governed, &BTreeSet::new(), errors)
-        .into_iter()
-        .map(|failure| failure.path)
-        .collect()
+    header_failures(
+        root,
+        parameters,
+        governed,
+        &BTreeSet::new(),
+        errors,
+        |key| {
+            read.insert(key.clone());
+        },
+    )
+    .into_iter()
+    .map(|failure| failure.path)
+    .collect()
 }
 
 /// One half-specific header failure, attached to its file-level identity.
@@ -758,6 +768,7 @@ fn header_failures<'a>(
     governed: &'a [Governed],
     tolerated: &BTreeSet<&BytePath>,
     errors: &mut Vec<Finding>,
+    mut opened: impl FnMut(&BytePath),
 ) -> Vec<HeaderFailure<'a>> {
     let mut failures = Vec::new();
     let mut by_path: BTreeMap<&'a BytePath, Vec<&Governed>> = BTreeMap::new();
@@ -771,22 +782,24 @@ fn header_failures<'a>(
             continue;
         };
 
-        if is_link(root, path) {
-            continue;
-        }
-
         let Some(full) = crate::pattern::native_path(path) else {
             continue;
         };
 
         if tolerated.contains(path) {
+            crate::burn::admitted_file(root, &full, errors);
             continue;
         }
-        let crate::burn::Input::Read(source) =
-            crate::burn::selected(true, root, &full, errors, std::fs::read)
-        else {
+        if root.join(&full).is_symlink() {
+            continue;
+        }
+        let Some(Some(source)) = crate::burn::visit(
+            crate::burn::read_input(true, root, &full, std::fs::read),
+            errors,
+        ) else {
             continue;
         };
+        opened(path);
         let region = catalogued.region(&source);
 
         for entry in entries {
@@ -1646,7 +1659,9 @@ mod tests {
             }
             let mut errors = Vec::new();
             let held = conform(&parent, &parameters, &governed, &listed, &mut errors);
-            assert!(held.is_empty() && errors.is_empty(), "{held:?} {errors:?}");
+            assert!(held.is_empty(), "{held:?}");
+            assert_eq!(errors.len(), 2);
+            errors.clear();
             let _unlisted = conform(&parent, &parameters, &governed, &none, &mut errors);
             assert_eq!(errors.len(), 2);
         }
@@ -1790,7 +1805,14 @@ mod tests {
         let (governed, _) = govern(&parameters, &accounted(&paths));
         let mut errors = Vec::new();
         assert!(
-            super::violating_paths(&inaccessible, &parameters, &governed, &mut errors).is_empty()
+            super::violating_paths(
+                &inaccessible,
+                &parameters,
+                &governed,
+                &mut errors,
+                &mut std::collections::BTreeSet::new()
+            )
+            .is_empty()
         );
         assert_eq!(errors.len(), 1);
         assert!(errors[0].to_string().contains("absent.rs"));

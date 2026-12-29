@@ -77,7 +77,7 @@
 //! An adopted pair passes through three states over its lifetime, and only one
 //! of them is unmarked.
 //!
-//! An adopted pair whose parts directory does not exist is dormant: a document
+//! An adopted pair with no parts directory and no indexed parts is dormant: a document
 //! whose part-wise rewrite has not started. That is not a defect and raises
 //! nothing; the machinery wakes up when the first part is written, and until
 //! then the publication is an ordinary authored document.
@@ -115,7 +115,7 @@
 //! | [`reports_a_part_no_manifest_row_names`] | assembly | A document sitting among the parts that no manifest row names is reported as unassembled, while the assembly proceeds from the parts that are declared. A file cannot be silently dropped from a publication by being left out of the manifest. |
 //! | [`reports_a_manifest_row_no_part_answers`] | assembly | A row naming a part that is not there is reported, and no document is assembled at all: an assembly missing a part is no document, so no freshness verdict is formed about one. |
 //! | [`reports_a_parts_directory_without_a_manifest`] | assembly | A parts directory with no manifest in it is reported: once the parts exist the rewrite has started, and an order that nobody has declared is a gap rather than a default. |
-//! | [`stays_dormant_without_a_parts_directory`] | assembly | A declared assembly whose parts directory does not exist stays dormant and reports nothing: an ordinary authored document that has not yet been broken into parts is not a defect, and the declaration may be written before the rewrite begins. |
+//! | [`stays_dormant_without_a_parts_directory`] | assembly | An assembly with no parts folder stays dormant only when its inventory succeeds and names no indexed parts. |
 //! | [`reports_a_label_two_parts_both_mint`] | assembly | The parts of one document may not mint one label twice: the collision is reported against the parts themselves, naming both, so it is found where it can be fixed rather than in the assembled publication. |
 //! | [`writes_the_publication_the_check_then_accepts`] | assembly | What the writer commits is exactly what the checker then accepts: the bytes on disk equal the assembled text and the verification that follows finds nothing. Publishing and checking cannot disagree. |
 //! | [`is_draft_reads_the_marker`] | assembly | A manifest may declare itself a draft by carrying the marker, which is how an assembly under active rewriting says so. |
@@ -515,13 +515,50 @@ fn is_draft_paragraph(events: &[Event<'_>]) -> bool {
 /// name the wrong repair.
 #[must_use]
 pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Finding>) {
+    verify_in_corpus(root, assembly, None)
+}
+
+fn absent_parts(
+    assembly: &Assembly,
+    corpus: Option<&crate::plan::CorpusPlan>,
+) -> (Assembled, Vec<Finding>) {
+    let Some(corpus) = corpus else {
+        return (dormant(), Vec::new());
+    };
+    let failures = corpus.listing_failures();
+    if !failures.is_empty() {
+        return (unassembled(), failures);
+    }
+    if corpus.universe() == crate::universe::UniverseKind::AsWritten
+        || !corpus.base().iter().any(|key| {
+            crate::pattern::native_path(key)
+                .is_some_and(|path| path.starts_with(assembly.parts()) && path != assembly.parts())
+        })
+    {
+        return (dormant(), Vec::new());
+    }
+    let name = display(assembly.parts());
+    (
+        unassembled(),
+        vec![Finding::TraversalFailure {
+            path: name.clone(),
+            message: crate::repair::missing_parts(name),
+        }],
+    )
+}
+
+pub fn verify_in_corpus(
+    root: &Path,
+    assembly: &Assembly,
+    corpus: Option<&crate::plan::CorpusPlan>,
+) -> (Assembled, Vec<Finding>) {
     let mut findings = Vec::new();
 
     let directory = root.join(assembly.parts());
     match crate::observation::destination::read_path(root, &directory).and_then(std::fs::metadata) {
         Ok(metadata) if metadata.is_dir() => {}
         Err(error) if crate::observation::destination::absent(&directory, &error) => {
-            return (dormant(), findings);
+            return absent_parts(assembly, corpus);
         }
         result => {
             findings.push(Finding::TraversalFailure {
@@ -551,10 +588,14 @@ pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Find
                 return (unassembled(), findings);
             }
             Err(_error) => {
-                findings.push(Finding::MissingAssemblyManifest {
-                    parts: display(assembly.parts()),
-                    manifest: display(assembly.manifest()),
-                });
+                findings.push(
+                    corpus
+                        .and_then(|plan| plan.missing_indexed_member(assembly.manifest()))
+                        .unwrap_or_else(|| Finding::MissingAssemblyManifest {
+                            parts: display(assembly.parts()),
+                            manifest: display(assembly.manifest()),
+                        }),
+                );
 
                 return (unassembled(), findings);
             }
@@ -571,7 +612,7 @@ pub fn verify_assembly(root: &Path, assembly: &Assembly) -> (Assembled, Vec<Find
     let Some(present) = present_parts(root, assembly, &mut findings) else {
         return (unassembled(), findings);
     };
-    let listed = check_membership(assembly, &rows, &present, &mut findings);
+    let listed = check_membership(assembly, &rows, &present, &mut findings, corpus);
 
     let Some(listed) = listed else {
         return (unassembled(), findings);
@@ -815,6 +856,7 @@ fn check_membership(
     rows: &[PartRow],
     present: &[String],
     findings: &mut Vec<Finding>,
+    corpus: Option<&crate::plan::CorpusPlan>,
 ) -> Option<Vec<String>> {
     let mut listed = Vec::with_capacity(rows.len());
     let mut complete = true;
@@ -824,11 +866,15 @@ fn check_membership(
             listed.push(row.name.clone());
         } else {
             complete = false;
-            findings.push(Finding::AbsentPart {
-                part: row.name.clone(),
-                parts: display(assembly.parts()),
-                location: row.location.clone(),
-            });
+            findings.push(
+                corpus
+                    .and_then(|plan| plan.missing_indexed_member(&assembly.parts().join(&row.name)))
+                    .unwrap_or_else(|| Finding::AbsentPart {
+                        part: row.name.clone(),
+                        parts: display(assembly.parts()),
+                        location: row.location.clone(),
+                    }),
+            );
         }
     }
 
@@ -1348,6 +1394,23 @@ mod tests {
             assembled.text.is_none(),
             "an assembly missing a part is no document, so no freshness verdict is formed"
         );
+        let chosen = assembly();
+        let name = chosen.parts().join("gamma.md");
+        fs::write(root.path().join(&name), "Body").expect("part");
+        crate::test_support::track_paths(
+            root.path(),
+            &[name.clone(), chosen.manifest().to_owned()],
+        );
+        let corpus = crate::plan::CorpusPlan::compile(
+            root.path(),
+            crate::universe::UniverseKind::GitTracked,
+            &[],
+        );
+        for member in [name.as_path(), chosen.manifest()] {
+            fs::remove_file(root.path().join(member)).expect("omit member");
+            let (_, failures) = super::verify_in_corpus(root.path(), &chosen, Some(&corpus));
+            assert_eq!(codes(&failures), ["missing_tracked_path"]);
+        }
     }
 
     /// A parts directory with no manifest in it is reported: once the parts
@@ -1376,10 +1439,7 @@ mod tests {
         );
     }
 
-    /// A declared assembly whose parts directory does not exist stays dormant
-    /// and reports nothing: an ordinary authored document that has not yet been
-    /// broken into parts is not a defect, and the declaration may be written
-    /// before the rewrite begins.
+    /// An assembly with no parts folder stays dormant only when its inventory succeeds and names no indexed parts.
     ///
     /// ´claim:assembly:an-assembly-with-no-parts-directory-lies-dormant´
     /// ´test:unit:stays-dormant-without-a-parts-directory´
@@ -1401,6 +1461,35 @@ mod tests {
             "an unstarted rewrite is not a defect"
         );
         assert!(assembled.dormant);
+        let archive = crate::plan::CorpusPlan::compile(
+            root.path(),
+            crate::universe::UniverseKind::AsWritten,
+            &[],
+        );
+        let (ordinary, errors) = super::verify_in_corpus(root.path(), &assembly(), Some(&archive));
+        assert!(ordinary.dormant && errors.is_empty());
+        let empty = crate::plan::CorpusPlan::compile(
+            root.path(),
+            crate::universe::UniverseKind::GitTracked,
+            &[],
+        );
+        let (_, failed) = super::verify_in_corpus(root.path(), &assembly(), Some(&empty));
+        assert_eq!(codes(&failed), ["traversal_failure"]);
+        let chosen = assembly();
+        let name = chosen.parts().join("part.md");
+        fs::create_dir_all(root.path().join(chosen.parts())).expect("parts");
+        fs::write(root.path().join(&name), "Body").expect("part");
+        crate::test_support::track_paths(root.path(), &[name]);
+        fs::remove_dir_all(root.path().join(chosen.parts())).expect("omit folder");
+        for kind in [
+            crate::universe::UniverseKind::GitTracked,
+            crate::universe::UniverseKind::TrackedExclusive,
+        ] {
+            let corpus = crate::plan::CorpusPlan::compile(root.path(), kind, &[]);
+            let (held, failures) = super::verify_in_corpus(root.path(), &chosen, Some(&corpus));
+            assert!(!held.dormant && held.text.is_none());
+            assert!(failures[0].to_string().contains("git rm -r"));
+        }
     }
 
     /// The parts of one document may not mint one label twice: the collision is

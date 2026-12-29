@@ -976,8 +976,8 @@ pub enum Finding {
         path: String,
         /// How many occurrences the declared ratchet accounts for.
         registered: usize,
-        /// How many occurrences stand there now.
-        found: usize,
+        /// The count when this pair opened the path.
+        found: Option<usize>,
         /// Where the entry stands in the canonical list.
         location: Location,
     },
@@ -1652,6 +1652,18 @@ impl fmt::Display for UnwarrantedPinReason {
 }
 
 impl Finding {
+    /// A selected source failed before its reader could finish the comparison.
+    pub(crate) fn input_failure(relative: &Path, error: &std::io::Error) -> Self {
+        let path = crate::pattern::display_path(relative);
+        let message = if error.kind() == std::io::ErrorKind::NotFound {
+            let advice = crate::repair::missing_input(&path, false);
+            format!("Tracked but missing. {advice} The count is unknown.")
+        } else {
+            format!("{error}. Restore access and retry. The count is unknown.")
+        };
+        Self::TraversalFailure { path, message }
+    }
+
     /// The exact subject an allowance can name, if this finding is tolerable.
     #[must_use]
     #[expect(
@@ -2602,10 +2614,20 @@ impl fmt::Display for Finding {
                 None => write!(formatter, "{path}: {found} {family}, {registered} allowed"),
             },
             Self::StaleBurnEntry {
+                path,
+                family,
+                registered,
+                found: None,
+                ..
+            } => write!(
+                formatter,
+                "{path} is no longer selected by {family}. The list records {registered}. Review the selection and reason before removing the row."
+            ),
+            Self::StaleBurnEntry {
                 family,
                 path,
                 registered,
-                found,
+                found: Some(found),
                 location,
             } => write!(
                 formatter,
@@ -2848,7 +2870,7 @@ impl fmt::Display for Finding {
             ),
             Self::MissingTrackedPath { path } => write!(
                 formatter,
-                "corpus universe: {path}: version control tracks this path but the checkout does not hold it"
+                "{path} is tracked but missing. Its count is unknown."
             ),
             Self::UnaccountedPath { path } => {
                 write!(formatter, "{path}: this path has no owner")

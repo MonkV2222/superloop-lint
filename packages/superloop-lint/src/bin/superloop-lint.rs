@@ -7,8 +7,8 @@
 //!
 //! This command follows the global JSON-only output contract of (´[TOOLS-spec:output:machine-json-streams]´).
 //! Stdout carries exactly one JSON result object followed by one newline, stderr
-//! carries JSON control-plane and diagnostic records, and stdout is refused when
-//! it is attached to a terminal.
+//! carries JSON control-plane and diagnostic records. Direct output also works
+//! when attached to a terminal.
 //!
 //! # Documented exit-code exception
 //!
@@ -24,7 +24,7 @@
 //! |------|---------|
 //! | 0    | The command completed and the corpus is in good standing. |
 //! | 1    | The command itself failed; stdout is empty. |
-//! | 2    | Usage failure, including stdout TTY refusal; stdout is empty. |
+//! | 2    | Usage failure; stdout is empty. |
 //! | 3    | The command completed and found failures; stdout carries the report. |
 //!
 //! The fix command takes the same taxonomy: by default it reports what the
@@ -85,9 +85,9 @@
 //! | Test | Area | Claim |
 //! |------|------|-------|
 //! | [`selected_exit_codes_match_the_command_contract`] | observation | CLI exit mapping is limited to the four established statuses. |
-//! | [`terminal_help_and_version_keep_their_contracts`] | observation | Help and version parse to successful control records; terminal refusal has its declared kind. |
+//! | [`terminal_help_and_version_keep_their_contracts`] | observation | Help and version parse to successful control records. |
 //! | [`failed_observation_delivery_keeps_the_selected_exit`] | observation | Secondary stderr delivery does not change the selected semantic exit. |
-//! | [`panic_and_terminal_records_keep_identity`] | identity | Panic and terminal refusal records retain the process identity without exposing a panic payload. |
+//! | [`panic_records_keep_identity`] | identity | Panic records retain the process identity without exposing a panic payload. |
 //! | [`unavailable_running_image_is_named_without_refusing`] | identity | A missing running-image handle is a named absence, never an execution prerequisite. |
 
 #[path = "superloop-lint/commands/mod.rs"]
@@ -472,6 +472,7 @@ fn main() -> ExitCode {
     let scope = policy::install_observation_tracing(started);
     let root = superloop_lint::observation_span!("operation");
     let guard = root.enter();
+    let mut command = COMMAND;
     let (code, publish) = (|| {
         register_identity_observed();
         policy::install_json_panic_hook(COMMAND);
@@ -520,25 +521,7 @@ fn main() -> ExitCode {
             superloop_lint::observation_profile(selected),
             output,
         );
-        let refused = {
-            let observation_span = superloop_lint::observation_span!("admission.output");
-            superloop_lint::observation::apply_attribution(&observation_span, Attribution::clear());
-            let _observation_guard = observation_span.clone().entered();
-            let output = output_pair(&args.command);
-            let build_mode = output.is_some_and(|pair| pair.report.is_some());
-            if !build_mode && let Some(record) = output::stdout_tty_refusal_record(COMMAND) {
-                let _ignored = policy::emit_control_plane_record(&record);
-                superloop_lint::observation::refuse(&observation_span, FailureClass::Terminal);
-                true
-            } else {
-                false
-            }
-        };
-        if refused {
-            scope.refuse(FailureClass::Terminal);
-            scope.finish_cli(2, Publication::NotAttempted);
-            return (output::ExitClass::Usage.exit_code(), true);
-        }
+        command = args.command.operation_token();
         let code = dispatch_admitted(args, command_started);
         scope.finish_exit(selected_exit_code(code));
         (code, true)
@@ -546,7 +529,12 @@ fn main() -> ExitCode {
     drop(guard);
     drop(root);
     if publish {
-        finish_observation(code, scope.snapshot(), policy::emit_control_plane_record)
+        finish_observation(
+            command,
+            code,
+            scope.snapshot(),
+            policy::emit_control_plane_record,
+        )
     } else {
         code
     }
@@ -572,6 +560,7 @@ fn setup_admission_observed(debug: bool) {
 }
 
 fn finish_observation(
+    command: &str,
     code: ExitCode,
     observation: observation::OperationObservation,
     emit: impl FnOnce(&output::ControlPlaneRecord) -> std::io::Result<()>,
@@ -579,7 +568,16 @@ fn finish_observation(
     let Ok(payload) = serde_json::to_value(observation) else {
         return code;
     };
-    let record = output::ControlPlaneRecord::observation(COMMAND, payload);
+    let _flushed = std::io::Write::flush(&mut std::io::stdout());
+    let mut record = output::ControlPlaneRecord::observation(COMMAND, payload);
+    let status = selected_exit_code(code);
+    let result = match status {
+        0 => "completed",
+        3 => "completed with failures",
+        1 => "did not finish",
+        _ => "refused",
+    };
+    record.message = format!("{command} {result}. Exit {status}.");
     let _ignored = emit(&record);
     code
 }
@@ -1029,13 +1027,6 @@ fn refuse_incoherent_write(plan: WriteGuardPlan<'_>, write: bool) -> Result<(), 
     Err(output::ExitClass::Failure.exit_code())
 }
 
-fn finalizer_error_exit(error: &checker_output::CheckResultError) -> ExitCode {
-    match error {
-        checker_output::CheckResultError::TtyRefusal => output::ExitClass::Usage.exit_code(),
-        _ => output::ExitClass::Failure.exit_code(),
-    }
-}
-
 #[cfg(test)]
 mod identity_tests {
     /// CLI exit mapping is limited to the four established statuses.
@@ -1051,7 +1042,7 @@ mod identity_tests {
         }
     }
 
-    /// Help and version parse to successful control records; terminal refusal has its declared kind.
+    /// Help and version parse to successful control records.
     ///
     /// # Panics
     /// Panics only if clap changes the declared command contract.
@@ -1090,11 +1081,6 @@ mod identity_tests {
             assert_eq!(exit.record.kind, kind);
             assert_eq!(exit.exit, super::output::ExitClass::Success);
         }
-        let terminal = super::output::ControlPlaneRecord::tty_refusal(super::COMMAND);
-        assert_eq!(
-            terminal.kind,
-            super::output::ControlPlaneRecordKind::TtyRefusal
-        );
     }
 
     /// Secondary stderr delivery does not change the selected semantic exit.
@@ -1113,50 +1099,39 @@ mod identity_tests {
         )
         .observation;
         let code = std::process::ExitCode::from(3);
-        let retained = super::finish_observation(code, observation, |_| {
+        let retained = super::finish_observation("check", code, observation, |_| {
             Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
         });
         assert_eq!(retained, code);
     }
-    /// Panic and terminal refusal records retain the process identity without exposing a panic payload.
+    /// Panic records retain the process identity without exposing a panic payload.
     ///
     /// # Panics
     /// Panics only in the isolated child or when the tested publication violates its contract.
     ///
-    /// ´claim:identity:panic-and-terminal-records-keep-identity´
-    /// ´test:unit:panic-and-terminal-records-keep-identity´
+    /// ´claim:identity:panic-records-keep-identity´
+    /// ´test:unit:panic-records-keep-identity´
     #[test]
-    fn panic_and_terminal_records_keep_identity() {
+    fn panic_records_keep_identity() {
         const CHILD: &str = "SUPERLOOP_IDENTITY_TEST_CHILD";
-        if let Ok(mode) = std::env::var(CHILD) {
+        if std::env::var_os(CHILD).is_some() {
             let identity = super::build_identity();
             let _policy_registered = super::policy::register_build_identity(identity);
-            if mode == "panic" {
-                super::policy::install_json_panic_hook(super::COMMAND);
-                panic!("private fixture payload");
-            }
-            super::policy::emit_control_plane_record(
-                &super::output::ControlPlaneRecord::tty_refusal(super::COMMAND),
-            )
+            super::policy::install_json_panic_hook(super::COMMAND);
+            panic!("private fixture payload");
+        }
+        let kind = "panic";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "identity_tests::panic_records_keep_identity"])
+            .env(CHILD, kind)
+            .output()
             .unwrap();
-            return;
-        }
-        for kind in ["panic", "tty_refusal"] {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "identity_tests::panic_and_terminal_records_keep_identity",
-                ])
-                .env(CHILD, kind)
-                .output()
-                .unwrap();
-            let record: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-            assert_eq!(record["kind"], kind);
-            assert_eq!(record["identity"]["repository"], "superloop-lint");
-            assert!(record["identity"]["artifact_sha256"].is_string());
-            assert!(record["fields"].get("payload").is_none());
-            assert!(record["fields"].get("location").is_none());
-        }
+        let record: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(record["kind"], kind);
+        assert_eq!(record["identity"]["repository"], "superloop-lint");
+        assert!(record["identity"]["artifact_sha256"].is_string());
+        assert!(record["fields"].get("payload").is_none());
+        assert!(record["fields"].get("location").is_none());
     }
 
     /// A missing running-image handle is a named absence, never an execution prerequisite.

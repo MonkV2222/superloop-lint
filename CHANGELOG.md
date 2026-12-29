@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.39.0
+
+### Restore missing inputs before checking or updating lists
+
+- `check` now exits 3 when a selected file is missing, unreadable or outside a sparse checkout, even if only a licence policy reads it. Restore the file, include it in the checkout or stage its deletion. In a new project, stage your files first. An empty index also exits 3.
+- If the index lists `public-set.toml` and the checkout lacks it, `check` now exits 3. Restore the manifest or stage its deletion.
+- If the index lists assembly parts in a missing folder, `check` and `assemble` now exit 3 and leave the success stamp untouched. Restore the folder, include it in the sparse checkout or stage its deletion.
+- A report or export that depends on a failed read exits 1 with no result. A failed comparison keeps its rows and reasons. Read the removal notices before committing a list change, especially after narrowing a surface or moving files between owners.
+- `burn --write` no longer drops a row because its file is gone from disk. Restore the file, include it in the checkout or stage its deletion. Until then the pair keeps its rows and the command exits 3. In `tracked-exclusive` it refuses with exit 1.
+- With `as-written`, `burn --write` no longer removes rows. It still lowers counts above zero. If a listed file is absent or counts zero, it exits 3. Review that row by hand.
+- A listed file that its policy cannot read now holds the owner's list for that policy. Review the row by hand.
+
+### Run repairs in a terminal
+
+- Commands that write JSON directly, including `check`, `fmt`, `burn --write`, `citation-sites` and `export`, now accept terminal output. Check the last observation on standard error for the command and exit status. Redirect standard output to capture the same JSON.
+
+### Read the JSON
+
+- A stale entry in `check` and bare `burn` has a null `found` when the pair no longer selects the file. A removal can have `observed` set to null when the path left the selection. Check `cause` for `not_selected` or `zero` and `kept` for the recorded reason. Before replacing the list, `burn --write` sends one identified JSON notice per removal to standard error. Each notice carries `identity` and a readable `message`. If a notice fails, the list stays intact.
+- The final observation ends with `message`. Consumers of standard error should accept removal notices as well as diagnostics and observations.
+- In `tracked-exclusive`, a file outside a sparse checkout now has code `traversal_failure` instead of `missing_tracked_path`. A locally deleted file keeps `missing_tracked_path`. If the index still lists a missing assembly manifest or part, the finding uses one of these two codes instead of `missing_assembly_manifest` or `absent_part`.
+- The record kind `tty_refusal`, the failure class `terminal` and the stage `admission.output` no longer appear.
+- For library callers, `Finding::StaleBurnEntry` now has `found: Option<usize>`, and `FailureClass::Terminal` is gone.
+
 ## 0.38.0
 
 ### What may newly fail

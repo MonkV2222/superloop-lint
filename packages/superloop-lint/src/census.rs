@@ -273,10 +273,7 @@ pub fn take_planned_census_prepared(
         let text = match input {
             Ok(text) => text,
             Err(error) => {
-                findings.push(Finding::TraversalFailure {
-                    path: crate::pattern::display_path(path),
-                    message: error.to_string(),
-                });
+                findings.push(Finding::input_failure(path, &error));
                 continue;
             }
         };

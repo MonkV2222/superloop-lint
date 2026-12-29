@@ -130,7 +130,7 @@
 |(`test:integration:a-matrix-needs-each-source-in-its-folder`)||A failed source census cannot turn a populated matrix into an empty one.|
 |(`test:integration:a-complete-file-keeps-its-growth-verdict`)||Growth remains visible when another selected source fails.|
 |(`test:integration:a-stale-allowance-is-independent-of-a-path-read`)||A stale allowance remains comparable after a separate carrier read fails.|
-|(`test:integration:a-carrier-kind-precedes-a-file-read`)||A binary carrier stays opaque and an absent text path has no carrier error.|
+|(`test:integration:a-carrier-kind-precedes-a-file-read`)||A binary carrier stays opaque and a missing text file holds its pair.|
 |(`test:integration:a-policy-read-does-not-guard-a-projection`)||A path reader cannot refuse an independent matrix.|
 |(`test:integration:a-workspace-error-holds-python-edits`)||A missing member cannot certify a unique Python name.|
 |(`test:integration:a-dangling-parts-directory-is-active`)||A declared directory with a broken link cannot go dormant.|
@@ -156,8 +156,8 @@
 |(`test:integration:invalid-rendered-lists-are-refused-unchanged`)|control|An active dotted singleton beside a deferred table is refused before the writer can replace the source with duplicate TOML tables.|
 |(`test:integration:nondeferred-inline-owner-rewrite-is-valid`)|control|The shared envelope boundary rewrites inline owners without duplicating keys even without deferred policies, and malformed source is refused unchanged.|
 |(`test:integration:programme-outside-checkout-names-tracked-directory-requirement`)|cli|A programme outside Git names its row and its tracked-directory requirement.|
-|(`test:integration:citation-sites-terminal-refusal-exits-usage`)|checkeroutput|The CLI refuses terminal stdout before a citation-sites run starts.|
-|(`test:integration:export-terminal-refusal-exits-usage`)|checkeroutput|The CLI refuses terminal stdout before an export run starts.|
+|(`test:integration:citation-sites-and-formatter-repairs-reach-the-terminal`)|checkeroutput|Citation sites and formatter edits reach a terminal as JSON followed by the outcome. A control byte in a name stays escaped.|
+|(`test:integration:export-reports-success-at-the-terminal`)|checkeroutput|Export publishes the register and reports the outcome at a terminal.|
 |(`test:integration:construct-fixtures-have-stable-bytes`)|fmt|Public Markdown constructs retain their expected bytes and are idempotent.|
 |(`test:integration:build-identity-survives-versions-results-and-refusals`)|identity|Both version spellings, findings, clean reports and startup refusals identify the same executable bytes without consulting a sidecar.|
 |(`test:integration:execute-only-linter-keeps-judging-with-named-digest-absence`)|identity|Execute-only installs retain version and formatter access while naming the unreadable image instead of taking either command away from their reader.|

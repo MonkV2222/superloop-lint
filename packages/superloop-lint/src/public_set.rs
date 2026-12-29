@@ -5,8 +5,9 @@ use std::path::Path;
 use crate::finding::{Finding, Location};
 use superloop_publication_profile::{Manifest, Selection, tracked_paths};
 
-pub fn check(root: &Path) -> (Option<Selection>, Vec<Finding>) {
-    let path = root.join("public-set.toml");
+pub fn check(root: &Path, corpus: &crate::plan::CorpusPlan) -> (Option<Selection>, Vec<Finding>) {
+    let name = Path::new("public-set.toml");
+    let path = root.join(name);
     match path.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
@@ -18,7 +19,12 @@ pub fn check(root: &Path) -> (Option<Selection>, Vec<Finding>) {
                 )],
             );
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (None, Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (
+                None,
+                corpus.missing_indexed_member(name).into_iter().collect(),
+            );
+        }
         Err(error) => return (None, vec![finding(error.to_string())]),
     }
     let text = match crate::observation::destination::read_text(root, &path) {

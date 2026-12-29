@@ -20,7 +20,7 @@
 //! | [`refused_maintenance_table`] | application | Typed refused subjects consume capacity per owner and remain stable on movement. |
 
 mod assemble;
-mod burn;
+pub mod burn;
 pub mod check;
 mod fix;
 mod inspect;
@@ -75,7 +75,7 @@ fn displayed(paths: &[crate::areas::Place]) -> Vec<String> {
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::assembly::{Assembly, part_duplicate_mints, verify_assembly, write_assembly};
+use crate::assembly::{Assembly, part_duplicate_mints, write_assembly};
 use crate::burn::{BurnCensus, BurnList, RegisterRow, census, census_domain_of_policy, verify};
 use crate::census::take_planned_census;
 use crate::claim::analyze_claims;
@@ -149,13 +149,6 @@ fn extend_findings(
     producer: Option<&'static str>,
 ) {
     for finding in segment {
-        if matches!(
-            finding,
-            Finding::TraversalFailure { .. } | Finding::SourceParseFailure { .. }
-        ) && findings.contains(&finding)
-        {
-            continue;
-        }
         producers.push(producer);
         findings.push(finding);
     }
@@ -308,56 +301,17 @@ pub fn harvest_citations_with_plan(plan: &ExecutionPlan) -> Result<Vec<CitedEdge
 fn listing_failures(plan: &ExecutionPlan, graph: bool) -> Vec<Finding> {
     let corpus = plan.topology().corpus();
     let mut failures = corpus.listing_failures();
-    for path in corpus.participating() {
-        if !corpus.missing().contains(path) && !corpus.skips_worktree(path) {
-            continue;
-        }
-        let Some(native) = crate::pattern::native_path(path) else {
-            continue;
-        };
-        let selected = crate::plan::is_markdown(&native)
-            && plan
-                .topology()
-                .partition()
-                .owner(path)
-                .is_some_and(|owner| {
-                    plan.activations()
-                        .owners("labels.mints-well-formed")
-                        .is_some_and(|owners| owners.contains(owner))
-                });
-        let python_test = graph
-            && crate::python::is_test_path(
-                plan.workspace()
-                    .packages()
-                    .iter()
-                    .filter(|package| native.starts_with(package.directory()))
-                    .max_by_key(|package| package.directory().components().count())
-                    .and_then(|package| native.strip_prefix(package.directory()).ok())
-                    .unwrap_or(&native),
-            );
-        if selected
-            || python_test
-            || graph
-                && plan
-                    .workspace()
-                    .packages()
-                    .iter()
-                    .any(|package| crate::plan::is_profile_source(package, &native))
-        {
-            failures.push(Finding::TraversalFailure {
-                path: path.display(),
-                message: "tracked input is missing from the checkout".into(),
-            });
-        }
+    if graph {
+        failures.extend_from_slice(&plan.profiles().failures);
     }
     failures
 }
 
 pub fn failed_graph_input(finding: &Finding) -> Option<String> {
     match finding {
-        Finding::TraversalFailure { path, .. } | Finding::SourceParseFailure { path, .. } => {
-            Some(path.clone())
-        }
+        Finding::MissingTrackedPath { path }
+        | Finding::TraversalFailure { path, .. }
+        | Finding::SourceParseFailure { path, .. } => Some(path.clone()),
         Finding::UnpairedBacktick { location } | Finding::UnclosedCommentaryFence { location } => {
             Some(crate::pattern::display_path(location.path()))
         }
@@ -368,8 +322,9 @@ pub fn failed_graph_input(finding: &Finding) -> Option<String> {
 /// Keep the first evidence from each reader even when another pass succeeds.
 pub fn require_complete(findings: impl IntoIterator<Item = Finding>) -> Result<(), Vec<Finding>> {
     let mut failures = Vec::new();
+    let mut seen = BTreeSet::new();
     for finding in findings {
-        if crate::control::evaluation_failure(&finding) && !failures.contains(&finding) {
+        if crate::control::evaluation_failure(&finding) && seen.insert(finding.to_string()) {
             failures.push(finding);
         }
     }
@@ -411,8 +366,10 @@ pub fn verify_configuration_with_guard(
 }
 
 fn merge_reads(findings: &mut Vec<Finding>, reads: Vec<(&'static str, Finding)>) {
+    let mut seen: std::collections::BTreeSet<_> =
+        findings.iter().map(ToString::to_string).collect();
     for (_, failure) in reads {
-        if !findings.contains(&failure) {
+        if seen.insert(failure.to_string()) {
             findings.push(failure);
         }
     }
@@ -433,6 +390,9 @@ fn verify_with_reads(
     let corpus = plan.topology().corpus();
     let universe = corpus.base();
     let mut findings = corpus.findings().to_vec();
+    if corpus.base().is_empty() && findings.is_empty() {
+        findings.extend(corpus.listing_failures());
+    }
     findings.extend(
         plan.labels()
             .adoption()
@@ -491,10 +451,11 @@ fn verify_with_reads(
             let section_findings = spdx_selection.findings();
             let carrier_findings = carriers(root, governed);
             let mut errors = Vec::new();
+            let available = corpus.governed(governed.iter(), |entry| &entry.path, &mut errors);
             let header_findings = conform(
                 root,
                 snapshot.spdx(),
-                governed,
+                &available,
                 &tolerated(SPDX_POLICY),
                 &mut errors,
             );
@@ -516,9 +477,10 @@ fn verify_with_reads(
             let envelope_section_findings = interchange_selection.findings();
             let envelope_carrier_findings = crate::interchange::carriers(root, enveloped);
             let mut errors = Vec::new();
+            let available = corpus.governed(enveloped.iter(), |entry| &entry.path, &mut errors);
             let envelope_findings = crate::interchange::conform(
                 root,
-                enveloped,
+                &available,
                 &tolerated(INTERCHANGE_POLICY),
                 &mut errors,
             );
@@ -580,7 +542,8 @@ fn verify_with_reads(
             let reference_gloss_findings = reference_selection.findings();
             let lexicon = crate::reference::Lexicon::from_tracked(universe);
             let mut errors = Vec::new();
-            let censused = crate::reference::census(root, &lexicon, governed, &mut errors);
+            let available = corpus.governed(governed.iter(), |entry| &entry.path, &mut errors);
+            let censused = crate::reference::census(root, &lexicon, &available, &mut errors);
             reads.extend(
                 errors
                     .into_iter()
@@ -956,7 +919,7 @@ fn attribute_findings(
     analysis: &Analysis,
     raised: &mut Vec<Finding>,
     producers: &mut Vec<Option<&'static str>>,
-    independent: &[(&str, Finding)],
+    independent: &BTreeMap<String, &str>,
     mut counts: Option<&mut ConfigurationCounts>,
 ) -> BTreeSet<usize> {
     let mut tolerated = BTreeSet::new();
@@ -1023,7 +986,7 @@ fn attribute_findings(
             raised
                 .iter()
                 .chain(analysis.findings())
-                .filter(|finding| !independent.iter().any(|(_, failure)| failure == *finding)),
+                .filter(|finding| !independent.contains_key(&finding.to_string())),
         ) {
             continue;
         }
@@ -1228,6 +1191,7 @@ pub fn maintenance_guard(
     );
 
     let (counts, findings) = verify_with_reads(plan, &cited_edges(adoption, &analysis), reads);
+    let mut seen = BTreeSet::new();
     for failure in carriers
         .into_iter()
         .chain(data_reads)
@@ -1235,7 +1199,7 @@ pub fn maintenance_guard(
         .filter(crate::control::evaluation_failure)
     {
         let owner = governing_owner(plan.topology().partition(), &failure);
-        if plan.dependencies().needs_citations(owner) && !citation_failures.contains(&failure) {
+        if plan.dependencies().needs_citations(owner) && seen.insert(failure.to_string()) {
             citation_failures.push(failure);
         }
     }
@@ -1245,6 +1209,7 @@ pub fn maintenance_guard(
 fn verify_assemblies(
     root: &Path,
     publications: &crate::plan::PublicationPlan,
+    corpus: &crate::plan::CorpusPlan,
 ) -> (AssemblyCounts, Vec<Finding>) {
     let mut counts = AssemblyCounts::default();
     let mut findings = Vec::new();
@@ -1253,7 +1218,8 @@ fn verify_assemblies(
         let assembly = run.assembly();
         counts.declared += 1;
 
-        let (assembled, assembly_findings) = verify_assembly(root, assembly);
+        let (assembled, assembly_findings) =
+            crate::assembly::verify_in_corpus(root, assembly, Some(corpus));
 
         if assembled.dormant {
             counts.dormant += 1;
@@ -1275,14 +1241,16 @@ fn verify_migrations(
 ) -> (Vec<(BurnList, BurnCensus)>, Vec<Finding>) {
     let mut taken = Vec::new();
     let mut findings = plan.migrations().findings().to_vec();
+    let listing = plan.topology().corpus().listing_failures();
 
     for run in plan.migrations().runs() {
-        let (census, census_findings) = census(
+        let (census, mut census_findings) = census(
             root,
             run.list(),
             plan.topology().corpus(),
             plan.topology().partition().attribution(),
         );
+        census_findings.extend_from_slice(&listing);
         findings.extend(
             verify(run.list(), &census, run.declared())
                 .into_iter()

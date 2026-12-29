@@ -6,13 +6,19 @@ Requests guide work on interoperability, publishing and authoring conventions. W
 
 ## Planned work
 
-### Keep missing inputs visible in burn reports (S, 28 December)
+### 0.40.0 · Independent work goes on (M, 28 December)
 
-With `tracked-exclusive`, plain `burn` and `burn --audit` mark a missing file’s row as stale. Report the missing input so readers know to restore it. Both writing modes already refuse the edit and keep the row.
+**Need.** One failed directory can suppress unrelated publications, comparisons and edits.
 
-### Let a printed repair run as it stands (S, 28 December)
+**Change.** Preserve every reader’s attribution before combining messages. Scope holds to the affected assemblies, pairs, projection inputs and fix collision domains. Keep formatting readable siblings. Publish exports atomically so a failed write preserves the previous register. Warn when the prose or code half of a surface selects no files even if the other half still has inputs. Limit `export --owner` to its definition sources and shared prerequisites.
 
-A repair pasted into a terminal can fail because the command needs redirected JSON. Give every printed repair an output destination or let a person run it directly.
+**Done when.** A command names a failed input even when the work you asked for succeeded. A mixed judgment fails visibly. A required read failure leaves the prior registry untouched.
+
+### Upgrade the shared crates separately (S, 28 December)
+
+**Change.** Move the six pins and lock entries together after auditing root paths and selection rules beginning with an ASCII letter and colon. Escape U+007F through U+009F in the shared JSON writer so a terminal cannot interpret quoted text as control characters. Document migration, empty-path refusal and publication behavior.
+
+**Done when.** The pinned build passes selection and publication tests, including a rejected a:b and an accepted dir/a:b. Verify the staging and rename behavior on supported systems.
 
 ### Ask what decides each location (M, 27 December)
 
@@ -22,21 +28,9 @@ A repair pasted into a terminal can fail because the command needs redirected JS
 
 **Done when.** Alternate layouts and ordinary defaults have witnesses and installed help works away from source.
 
-### Limit refusals to dependent work (M, 27 December)
+### Reconcile remaining reader documentation and classification (S, 28 December)
 
-**Need.** A directory failure can stop independent publications or maintenance pairs.
-
-**Change.** Use actual reader selection for missing inputs. Decide tracked link destination membership. Fix package-relative legacy classification, name the conflicting file in fix --write and explain nested Git exclusions.
-
-**Done when.** A mixed fixture names affected work, permits independent results and excludes irrelevant failures.
-
-### Make failed reads hard to discard (M, 26 December)
-
-**Need.** A tuple permits a caller to take partial data silently.
-
-**Change.** Require an explicit decision before extracting values from test, to-do and citation reads. Distinguish complete answers from judgments that carry findings.
-
-**Done when.** One-time failure reaches every dependent result despite later success. Exercise failed report publication and reconcile promised finding order and label tuple documentation with the implementation.
+Review package-relative legacy classification, nested Git explanations, finding order and the documented label tuple against the implementation. Keep these separate from deciding whether a selected input was read.
 
 ### Make the file census predictable (S, 28 September)
 
@@ -105,8 +99,6 @@ A repair pasted into a terminal can fail because the command needs redirected JS
 ## On request
 
 - **Export statement text by kind (28 December).** Optionally include each selected statement's text from its label definition up to the next label definition or heading, or EOF, for statement-by-statement release comparison.
-
-- **Export by owner.** A read failure for an unrelated owner can block `export --owner`. Limit refusal to failures that can affect the selected registry, including shared sources, and test that a failed read for the requested owner still preserves the previous result.
 
 - **Workspace discovery.** Decide whether to honour `workspace.exclude` (27 December). Exclusions change which packages supply owners, dependency edges and writer inputs. Review a glob with both included and excluded packages before changing the selection.
 

@@ -21,7 +21,7 @@
 //! | [`a_refused_record_is_named_in_the_reversible_display`] | plan | A refused record is the path a reader most needs exactly: the reversible display preserves its bytes, while lossy text `docs/../opaque�.md` names a file the repository does not carry. |
 //! | [`materializes_both_universe_kinds_without_following_links`] | plan | The declared universe kind alone selects tracked or as-written enumeration, and the as-written walk treats a symbolic link as one entry rather than following it. |
 //! | [`a_tracked_exclusive_universe_holds_the_checkout_to_version_control`] | plan | A tracked-exclusive corpus keeps the tracked base, reports a missing tracked path and an untracked checkout path, and lets a declared ignore row remove an untracked path without tallying it or walking version control's own store. An absent or untracked lock counts no ignore; a tracked lock counts one. |
-//! | [`a_missing_tracked_path_is_read_by_no_reader`] | plan | A missing tracked path remains participating and draws one corpus finding, but has no native path for a content reader to open and repeat the same repair as a traversal failure. |
+//! | [`a_missing_tracked_path_is_read_by_no_reader`] | plan | A missing tracked path remains selected. Its iterator returns the corpus failure and gives readers no native path to open. |
 //! | [`distinguishes_an_ignored_path_from_one_that_was_absent`] | plan | Ignore is removed once while its membership remains inspectable, so an ignored path participates in no projection and is distinguishable from a path the base never held. |
 //! | [`admits_one_non_text_path_into_the_corpus`] | plan | A path is the bytes version control recorded, and the grammar decides those bytes. The corpus therefore retains a non-text path instead of turning the path away, with its native form for content readers wherever the platform has one. |
 //! | [`bounds_selection_by_owner_before_subtracting_exclusions`] | plan | Generic selection begins inside one owner share, admits by the inclusion union, and subtracts the exclusion union. |
@@ -749,7 +749,6 @@ pub struct CorpusPlan {
     missing: BTreeSet<BytePath>,
     ignored: BTreeSet<BytePath>,
     participating: BTreeSet<BytePath>,
-    native: Vec<PathBuf>,
     natives: BTreeMap<BytePath, PathBuf>,
     ignored_by: BTreeMap<String, usize>,
     findings: Vec<Finding>,
@@ -761,7 +760,12 @@ impl CorpusPlan {
         let mut failures: Vec<_> = self
             .findings
             .iter()
-            .filter(|finding| matches!(finding, Finding::TraversalFailure { .. }))
+            // Git supplied the name. A sparse checkout can omit its bytes even
+            // when the inventory itself is complete.
+            .filter(|finding| {
+                matches!(finding, Finding::TraversalFailure { path, .. }
+                if !BytePath::decode(path).is_ok_and(|key| self.skips_worktree(&key)))
+            })
             .cloned()
             .collect();
         if failures.is_empty()
@@ -796,6 +800,12 @@ impl CorpusPlan {
                 if !missing.contains(path)
                     && let Some(native) = crate::pattern::native_path(path)
                 {
+                    if skip_worktree.contains(path) {
+                        if root.join(&native).symlink_metadata().is_err() {
+                            continue;
+                        }
+                        skip_worktree.remove(path);
+                    }
                     natives.insert(path.clone(), native);
                 }
             } else {
@@ -807,16 +817,6 @@ impl CorpusPlan {
             }
         }
 
-        skip_worktree.retain(|path| {
-            crate::pattern::native_path(path).is_none_or(|file| {
-                !root
-                    .join(file)
-                    .symlink_metadata()
-                    .is_ok_and(|entry| entry.is_file())
-            })
-        });
-        let native = natives.values().cloned().collect();
-
         Self {
             skip_worktree,
             universe,
@@ -824,7 +824,6 @@ impl CorpusPlan {
             missing,
             ignored,
             participating,
-            native,
             natives,
             ignored_by,
             findings,
@@ -833,6 +832,15 @@ impl CorpusPlan {
 
     pub(crate) fn skips_worktree(&self, path: &BytePath) -> bool {
         self.skip_worktree.contains(path)
+    }
+
+    pub(crate) fn missing_indexed_member(&self, name: &Path) -> Option<Finding> {
+        if self.universe == UniverseKind::AsWritten {
+            return None;
+        }
+        let key = BytePath::decode(&crate::pattern::display_path(name)).ok()?;
+        self.base.binary_search(&key).ok()?;
+        Some(indexed_absence(&key, &self.skip_worktree))
     }
 
     /// The declared universe authority.
@@ -867,19 +875,78 @@ impl CorpusPlan {
         &self.participating
     }
 
-    /// Participating paths the checkout carries that have a native form, in
-    /// byte order, converted once for filesystem reads.
-    #[must_use]
-    pub fn native_paths(&self) -> &[PathBuf] {
-        &self.native
+    /// Match names before consulting the checkout so an unavailable input
+    /// reaches every census that selected it.
+    pub(crate) fn selected<'a>(
+        &'a self,
+        accepts: impl Fn(&BytePath, &Path) -> bool + 'a,
+    ) -> impl Iterator<Item = (&'a BytePath, Result<&'a Path, Box<Finding>>)> {
+        self.participating.iter().filter_map(move |key| {
+            let native = self.natives.get(key);
+            let logical = native
+                .is_none()
+                .then(|| crate::pattern::native_path(key))
+                .flatten();
+            let name = native.or(logical.as_ref());
+            if name.is_some_and(|path| !accepts(key, path)) {
+                return None;
+            }
+            let input = self.available(key);
+            Some((key, input))
+        })
     }
 
-    /// Participating paths paired with their native forms for content readers.
-    /// A missing path or one with no native form on this platform is still
-    /// partitioned and selected over its bytes, but no content consumer reads it.
-    #[must_use]
-    pub const fn natives(&self) -> &BTreeMap<BytePath, PathBuf> {
-        &self.natives
+    fn available(&self, key: &BytePath) -> Result<&Path, Box<Finding>> {
+        self.natives
+            .get(key)
+            .map(PathBuf::as_path)
+            .ok_or_else(|| Box::new(self.unavailable(key)))
+    }
+
+    fn unavailable(&self, key: &BytePath) -> Finding {
+        if self.skips_worktree(key) || self.missing.contains(key) {
+            indexed_absence(key, &self.skip_worktree)
+        } else {
+            Finding::TraversalFailure {
+                path: key.display(),
+                message: "This name cannot be opened here. Rename the file and retry.".into(),
+            }
+        }
+    }
+
+    /// Keep a policy's existing name order and record its failed selections.
+    pub fn governed<'a, T>(
+        &self,
+        paths: impl Iterator<Item = &'a T>,
+        key: impl Fn(&T) -> &BytePath,
+        errors: &mut Vec<Finding>,
+    ) -> Vec<T>
+    where
+        T: Clone + 'a,
+    {
+        paths
+            .filter(|entry| {
+                let path = key(entry);
+                crate::burn::visit(self.available(path), errors).is_some()
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn planned_paths(
+        &self,
+        accepts: impl Fn(&BytePath, &Path) -> bool,
+        errors: &mut Vec<Finding>,
+    ) -> Vec<PathBuf> {
+        self.selected(accepts)
+            .filter_map(|(_, input)| match input {
+                Ok(path) => Some(path.to_owned()),
+                Err(error) => {
+                    errors.push(*error);
+                    None
+                }
+            })
+            .collect()
     }
 
     /// Per-row ignore reach, where overlapping rows each receive their tally.
@@ -1427,6 +1494,7 @@ impl ActivationPlan {
 #[derive(Debug)]
 pub struct LabelPlan {
     adoption: Adoption,
+    pub(crate) failures: Vec<Finding>,
     sources: Vec<PathBuf>,
 }
 
@@ -1456,7 +1524,7 @@ impl LabelPlan {
             .filter_map(|(path, owner)| {
                 let prefix = Prefix::parse(owner)?;
                 let owner = adoption.owner_of_prefix(&prefix)?.clone();
-                let path = topology.corpus().natives().get(path)?.clone();
+                let path = crate::pattern::native_path(path)?;
                 Some((path, owner))
             })
             .collect();
@@ -1480,7 +1548,11 @@ impl LabelPlan {
         }
 
         let mut inactive_prose = BTreeMap::new();
-        for (path, native) in topology.corpus().natives() {
+        for path in topology.corpus().participating() {
+            let Some(native) = crate::pattern::native_path(path) else {
+                continue;
+            };
+            let native = &native;
             if !is_markdown(native) {
                 continue;
             }
@@ -1512,26 +1584,28 @@ impl LabelPlan {
             .with_path_owners(path_owners)
             .with_inactive_prose(inactive_prose);
 
+        let mut failures = Vec::new();
         let sources =
             activations
                 .owners("labels.mints-well-formed")
                 .map_or_else(Vec::new, |owners| {
-                    topology
-                        .corpus()
-                        .natives()
-                        .iter()
-                        .filter(|(_path, native)| is_markdown(native))
-                        .filter(|(path, _native)| {
-                            topology
-                                .partition()
-                                .owner(path)
-                                .is_some_and(|owner| owners.contains(owner))
-                        })
-                        .map(|(_path, native)| native.clone())
-                        .collect()
+                    topology.corpus().planned_paths(
+                        |path, native| {
+                            is_markdown(native)
+                                && topology
+                                    .partition()
+                                    .owner(path)
+                                    .is_some_and(|owner| owners.contains(owner))
+                        },
+                        &mut failures,
+                    )
                 });
 
-        Self { adoption, sources }
+        Self {
+            adoption,
+            failures,
+            sources,
+        }
     }
 
     /// The exact adoption relation consumed by the label engine.
@@ -1546,12 +1620,12 @@ impl LabelPlan {
         &self.sources
     }
 
-    /// Read the finite prose surface without performing discovery; return only its read failures, since configuration verification reports the corpus plan's findings once.
+    /// Report unavailable names alongside failures from opening the other prose.
     #[must_use]
     pub fn read(&self, root: &Path) -> (Vec<Source>, Vec<Finding>) {
         use crate::observation::{WorkCounter as Counter, add_work};
         let _stage = crate::observation_span!("labels.read").entered();
-        let mut findings = Vec::new();
+        let mut findings = self.failures.clone();
         let sources = self
             .sources
             .iter()
@@ -1568,10 +1642,7 @@ impl LabelPlan {
                     }
                     Err(error) => {
                         add_work(Counter::ReadFailures, 1);
-                        findings.push(Finding::TraversalFailure {
-                            path: crate::pattern::display_path(path),
-                            message: error.to_string(),
-                        });
+                        findings.push(Finding::input_failure(path, &error));
                         None
                     }
                 }
@@ -1634,24 +1705,25 @@ impl ProfileSource {
 /// The finite Rust surfaces used by the census and projection family.
 #[derive(Debug)]
 pub struct ProfilePlan {
+    pub(crate) failures: Vec<Finding>,
     sources: Vec<ProfileSource>,
     constant_sources: Vec<ProfileSource>,
 }
 
 impl ProfilePlan {
     fn compile(topology: &TopologyPlan, workspace: &WorkspacePlan) -> Self {
+        let mut failures = Vec::new();
         let mut sources = Vec::new();
         let mut seen = BTreeSet::new();
 
         for package in workspace.packages() {
-            let mut paths: Vec<_> = topology
-                .corpus()
-                .native_paths()
-                .iter()
-                .filter(|path| is_profile_source(package, path))
-                .filter(|path| workspace.source_package(path) == Some(package))
-                .cloned()
-                .collect();
+            let mut paths = topology.corpus().planned_paths(
+                |_, path| {
+                    is_profile_source(package, path)
+                        && workspace.source_package(path) == Some(package)
+                },
+                &mut failures,
+            );
             paths.sort();
 
             for path in paths {
@@ -1662,19 +1734,29 @@ impl ProfilePlan {
         }
 
         let mut constant_sources = Vec::new();
-        for (path, owner) in topology.partition().attribution() {
-            let Some(native) = topology.corpus().natives().get(path) else {
+        for native in topology.corpus().planned_paths(
+            |key, path| {
+                let relative = workspace
+                    .source_package(path)
+                    .and_then(|package| path.strip_prefix(package.directory()).ok())
+                    .unwrap_or(path);
+                topology.partition().owner(key).is_some() && crate::python::is_test_path(relative)
+            },
+            &mut failures,
+        ) {
+            let package = workspace.source_package(&native);
+            let Some(owner) = byte_path(&native)
+                .ok()
+                .and_then(|path| topology.partition().owner(&path))
+            else {
                 continue;
             };
-            let package = workspace.source_package(native);
-            let relative = package
-                .and_then(|package| native.strip_prefix(package.directory()).ok())
-                .unwrap_or(native);
-            if crate::python::is_test_path(relative) && seen.insert(native.clone()) {
+            let owner = owner.to_owned();
+            if seen.insert(native.clone()) {
                 sources.push(ProfileSource {
                     package: package
                         .map_or_else(|| owner.clone(), |package| package.name().to_owned()),
-                    owner: owner.clone(),
+                    owner,
                     package_directory: native.clone(),
                     path: native.clone(),
                 });
@@ -1684,16 +1766,15 @@ impl ProfilePlan {
         for package in workspace.packages() {
             let production = package.directory().join("src");
             let tests = package.directory().join("src/tests");
-            let mut paths: Vec<_> = topology
-                .corpus()
-                .native_paths()
-                .iter()
-                .filter(|path| path.starts_with(&production))
-                .filter(|path| !path.starts_with(&tests))
-                .filter(|path| is_rust(path))
-                .filter(|path| workspace.source_package(path) == Some(package))
-                .cloned()
-                .collect();
+            let mut paths = topology.corpus().planned_paths(
+                |_, path| {
+                    path.starts_with(&production)
+                        && !path.starts_with(&tests)
+                        && is_rust(path)
+                        && workspace.source_package(path) == Some(package)
+                },
+                &mut failures,
+            );
             paths.sort();
             constant_sources.extend(
                 paths
@@ -1710,6 +1791,7 @@ impl ProfilePlan {
             }
         }
         Self {
+            failures,
             sources,
             constant_sources,
         }
@@ -2186,6 +2268,18 @@ fn materialize(
     }
 }
 
+fn indexed_absence(key: &BytePath, skip_worktree: &BTreeSet<BytePath>) -> Finding {
+    let path = key.display();
+    if skip_worktree.contains(key) {
+        Finding::TraversalFailure {
+            message: crate::repair::missing_input(&path, true),
+            path,
+        }
+    } else {
+        Finding::MissingTrackedPath { path }
+    }
+}
+
 fn tracked_exclusive(
     root: &Path,
     ignore: &[IgnoreRow],
@@ -2207,11 +2301,11 @@ fn tracked_exclusive(
     }
 
     let missing: BTreeSet<_> = tracked.difference(&written).cloned().collect();
-    for path in &missing {
-        findings.push(Finding::MissingTrackedPath {
-            path: path.display(),
-        });
-    }
+    findings.extend(
+        missing
+            .iter()
+            .map(|key| indexed_absence(key, skip_worktree)),
+    );
 
     (base, missing, findings)
 }
@@ -2929,9 +3023,7 @@ mod tests {
         assert!(tracked.ignored().contains(&path("Cargo.lock")));
     }
 
-    /// A missing tracked path remains participating and draws one corpus
-    /// finding, but has no native path for a content reader to open and repeat
-    /// the same repair as a traversal failure.
+    /// A missing tracked path remains selected. Its iterator returns the corpus failure and gives readers no native path to open.
     ///
     /// # Panics
     ///
@@ -2960,12 +3052,10 @@ mod tests {
         );
         assert!(corpus.participating().contains(&path("gone.md")));
         assert_eq!(corpus.missing(), &BTreeSet::from([path("gone.md")]));
-        assert!(!corpus.natives().contains_key(&path("gone.md")));
-        assert!(!corpus.native_paths().contains(&PathBuf::from("gone.md")));
-        assert_eq!(
-            corpus.native_paths().len(),
-            corpus.participating().len() - corpus.missing().len()
-        );
+        let mut errors = Vec::new();
+        let paths = corpus.planned_paths(|_, _| true, &mut errors);
+        assert!(!paths.contains(&PathBuf::from("gone.md")));
+        assert_eq!(errors, corpus.findings());
     }
 
     /// Ignore is removed once while its membership remains inspectable, so an
@@ -2993,7 +3083,7 @@ mod tests {
         );
         assert_eq!(corpus.participation(&draft), PathParticipation::Ignored);
         assert_eq!(corpus.participation(&absent), PathParticipation::Absent);
-        assert!(!corpus.natives().contains_key(&draft));
+        assert!(!corpus.natives.contains_key(&draft));
         assert_eq!(corpus.ignored_by().get("draft"), Some(&1));
     }
 
@@ -3016,8 +3106,8 @@ mod tests {
         let corpus = CorpusPlan::compile(root.path(), UniverseKind::AsWritten, &[]);
 
         assert!(corpus.participating().contains(&path));
-        assert!(corpus.natives().contains_key(&path));
-        assert_eq!(corpus.native_paths().len(), corpus.participating().len());
+        assert!(corpus.natives.contains_key(&path));
+        assert_eq!(corpus.natives.len(), corpus.participating().len());
     }
 
     /// Generic selection begins inside one owner share, admits by the inclusion

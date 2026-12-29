@@ -1,7 +1,7 @@
 //! Linter-owned checker output, report and stamp composition.
-use super::output::{ExitClass, redact_text, stdout_tty_refusal_record};
+use super::output::{ExitClass, redact_text};
 use super::policy;
-use super::policy::{emit_control_plane_record, install_json_panic_hook};
+use super::policy::install_json_panic_hook;
 use publication::PublicationChange;
 use std::io;
 use std::process::ExitCode;
@@ -24,8 +24,7 @@ pub struct CheckCommandResult {
 ///
 /// Installs the JSON panic hook and stderr tracing, runs the check, and
 /// publishes the result through [`finish_check_command`] under the
-/// active output mode: direct-mode stdout (refused on a terminal, exit
-/// class 2) or a build-mode report asset plus success stamp. The `run`
+/// active output mode: direct JSON on stdout or a build-mode report asset plus success stamp. The `run`
 /// closure returns a completed verdict even when it found defects. A dirty
 /// verdict publishes its report but leaves the stamp untouched and exits 3.
 /// `Err` is reserved for an incomplete command and exits 1.
@@ -42,24 +41,6 @@ where
     Run: FnOnce() -> Result<CheckOutcome<Report>, CommandError>,
 {
     install_json_panic_hook(command_name);
-
-    // Direct mode (no --write-report/--write-stamp) refuses terminal stdout *before*
-    // any semantic work: the JSON result would have nowhere safe to go,
-    // so running the check first would be wasted work and could touch
-    // the filesystem on the way. Build mode has an explicit report/stamp
-    // destination and is exempt. `finish_check_command` still performs
-    // its own refusal for direct callers.
-    if output.report.is_none()
-        && output.stamp.is_none()
-        && let Some(record) = stdout_tty_refusal_record(command_name)
-    {
-        let _ignored = emit_control_plane_record(&record);
-        policy::mark_refusal(FailureClass::Terminal);
-        return CheckCommandResult {
-            code: ExitClass::Usage.exit_code(),
-            refusal: Some(FailureClass::Terminal),
-        };
-    }
 
     let outcome = match run() {
         Ok(outcome) => outcome,
@@ -84,10 +65,10 @@ where
     }
 
     let published = if outcome.clean {
-        finish_check_command(command_name, output, &outcome.report)
+        finish_check_command(output, &outcome.report)
     } else {
         match (&output.report, &output.stamp) {
-            (None, None) => finish_check_command(command_name, output, &outcome.report),
+            (None, None) => finish_check_command(output, &outcome.report),
             (Some(report_path), Some(stamp_path)) => validate_outputs(report_path, stamp_path)
                 .and_then(|()| {
                     write_json_report_if_changed(report_path, &outcome.report)
@@ -107,13 +88,6 @@ where
             code: ExitCode::from(3),
             refusal: None,
         },
-        Err(CheckResultError::TtyRefusal) => {
-            policy::mark_refusal(FailureClass::Terminal);
-            CheckCommandResult {
-                code: ExitClass::Usage.exit_code(),
-                refusal: Some(FailureClass::Terminal),
-            }
-        }
         Err(error) => {
             tracing::error!(error = %error, "failed to publish the check result");
             let class = match &error {
@@ -122,7 +96,6 @@ where
                 CheckResultError::InvalidMode | CheckResultError::AliasedOutputs(_) => {
                     FailureClass::Admission
                 }
-                CheckResultError::TtyRefusal => FailureClass::Terminal,
             };
             policy::mark_refusal(class);
             CheckCommandResult {
@@ -191,7 +164,7 @@ pub fn touch_stamp(path: &std::path::Path) -> io::Result<()> {
 /// A checker runs in one of two modes:
 ///
 /// - **direct** — no `--write-report`/`--write-stamp`: the JSON result goes to
-///   stdout (refused on a terminal) and no stamp is touched;
+///   stdout and no stamp is touched;
 /// - **build** — both `--write-report` and `--write-stamp`: the result is published
 ///   as an explicit report asset (compare-if-changed), the stamp is
 ///   touched only after a successful report write, and stdout stays
@@ -216,10 +189,6 @@ pub enum CheckResultError {
     /// Identified readers observed incompatible interpreter versions.
     #[error("{0}")]
     InconsistentRuntime(String),
-
-    /// Direct mode refused because stdout is a terminal (exit class 2).
-    #[error("stdout is a terminal; refusing to write result data")]
-    TtyRefusal,
 
     /// Exactly one of `--write-report`/`--write-stamp` was supplied. `clap` normally
     /// prevents this; the variant keeps the finalizer total.
@@ -259,8 +228,8 @@ fn validate_outputs(
 
 /// Publish a successful check result under the active output mode.
 ///
-/// In direct mode the report is written to stdout (refused on a
-/// terminal). In build mode the report is written compare-if-changed to
+/// In direct mode the report is written to stdout.
+/// In build mode the report is written compare-if-changed to
 /// its explicit path and only then is the success stamp touched, so a
 /// failed report publication never leaves a fresh stamp behind. Callers
 /// must invoke this only when the semantic check succeeded; a failed
@@ -268,12 +237,10 @@ fn validate_outputs(
 ///
 /// # Errors
 ///
-/// Returns [`CheckResultError::TtyRefusal`] in direct mode when stdout is
-/// a terminal, [`CheckResultError::InvalidMode`] if only one build-mode
+/// Returns [`CheckResultError::InvalidMode`] if only one build-mode
 /// path is set, [`CheckResultError::InconsistentRuntime`] for failed or mixed readers,
 /// or [`CheckResultError::Io`] on a write failure.
 pub fn finish_check_command<T: serde::Serialize>(
-    command_name: &str,
     output: &CheckOutputArgs,
     report: &T,
 ) -> Result<(), CheckResultError> {
@@ -281,10 +248,6 @@ pub fn finish_check_command<T: serde::Serialize>(
         .map_err(|error| CheckResultError::InconsistentRuntime(error.to_string()))?;
     match (&output.report, &output.stamp) {
         (None, None) => {
-            if let Some(record) = stdout_tty_refusal_record(command_name) {
-                let _ignored = emit_control_plane_record(&record);
-                return Err(CheckResultError::TtyRefusal);
-            }
             policy::emit_unobserved(report).map_err(|error| CheckResultError::Io(error.error))?;
             Ok(())
         }

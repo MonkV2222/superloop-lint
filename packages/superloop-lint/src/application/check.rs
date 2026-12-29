@@ -74,7 +74,8 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
     let root = plan.root();
     let declared = plan.snapshot();
     let packages = plan.workspace().packages().to_vec();
-    let workspace_findings = plan.workspace().findings().to_vec();
+    let mut workspace_findings = plan.workspace().findings().to_vec();
+    workspace_findings.extend_from_slice(&plan.profiles().failures);
     let names = declared.declared_owner_names();
     let adoption = plan.labels().adoption();
     let (test_sources, todo_sources) = {
@@ -205,6 +206,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
         .workspace()
         .graph_failures()
         .iter()
+        .chain(&plan.profiles().failures)
         .chain(&carrier_findings)
         .chain(&code_findings)
         .chain(&data_findings)
@@ -274,7 +276,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
         let _observation_guard = observation_span.entered();
         {
             crate::observation::add(Counter::ChecksRun, 1);
-            verify_assemblies(root, plan.publications())
+            verify_assemblies(root, plan.publications(), plan.topology().corpus())
         }
     };
     let mut path_reads = Vec::new();
@@ -388,13 +390,20 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
         let _observation_guard = observation_span.entered();
         {
             crate::observation::add(Counter::ChecksRun, 1);
-            crate::public_set::check(root)
+            crate::public_set::check(root, plan.topology().corpus())
         }
     };
-    let mut independent = Vec::new();
+    // A policy-only failure must not mask evidence from a shared reader.
+    let shared: std::collections::BTreeSet<_> = before
+        .iter()
+        .chain(analysis.findings())
+        .filter(|finding| crate::control::evaluation_failure(finding))
+        .map(ToString::to_string)
+        .collect();
+    let mut seen_reads = std::collections::BTreeMap::new();
     for &(policy, ref failure) in &path_reads {
-        if !before.contains(failure) {
-            independent.push((policy, failure.clone()));
+        let detail = failure.to_string();
+        if !shared.contains(&detail) && seen_reads.insert(detail, policy).is_none() {
             before.push(failure.clone());
             producers.push(Some(policy));
         }
@@ -405,6 +414,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
         let _observation_guard = observation_span.entered();
         {
             extend_findings(&mut before, &mut producers, public_set_findings, None);
+            deduplicate_reads(&mut before, &mut producers);
             attribute_profile_owners(&mut before, &packages, adoption);
 
             // The pairs are counted here rather than where the configuration is
@@ -416,7 +426,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
                 &analysis,
                 &mut before,
                 &mut producers,
-                &independent,
+                &seen_reads,
                 configuration.as_mut(),
             )
         }
@@ -450,8 +460,8 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
                 .iter()
                 .chain(analysis.findings())
                 .filter(|row| {
-                    !independent.iter().any(|(_, failure)| failure == *row)
-                        && crate::control::evaluation_failure(row)
+                    crate::control::evaluation_failure(row)
+                        && !seen_reads.contains_key(&row.to_string())
                 })
                 .cloned()
                 .collect::<Vec<_>>();
@@ -459,16 +469,16 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
                 .iter()
                 .chain(analysis.findings())
                 .any(super::project::needs_review);
+            let corpus = plan.topology().corpus();
+            let listing_failed = !corpus.listing_failures().is_empty();
             let findings = before
                 .into_iter()
                 .chain(analysis.findings().iter().cloned())
                 .enumerate()
+                .filter(|(_, finding)| display_verdict(listing_failed, finding))
                 .map(|(index, finding)| {
                     let producer = producers.get(index).copied().flatten();
-                    let read_policy = independent
-                        .iter()
-                        .find(|(_, failure)| failure == &finding)
-                        .map(|(policy, _)| *policy);
+                    let read_policy = seen_reads.get(&finding.to_string()).copied();
                     let context = crate::repair::Context {
                         invocation: Some(crate::repair::Invocation {
                             root,
@@ -523,5 +533,42 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
             report.public_set = public_set;
             report.with_deferred(declared.deferred_policies())
         }
+    }
+}
+
+fn deduplicate_reads(
+    findings: &mut Vec<crate::Finding>,
+    producers: &mut Vec<Option<&'static str>>,
+) {
+    let mut shown = std::collections::BTreeSet::new();
+    let mut sources = producers.iter().copied();
+    let mut kept = Vec::with_capacity(findings.len());
+    findings.retain(|finding| {
+        let source = sources.next().flatten();
+        let fresh = !matches!(
+            finding,
+            crate::Finding::TraversalFailure { .. }
+                | crate::Finding::SourceParseFailure { .. }
+                | crate::Finding::MissingTrackedPath { .. }
+        ) || shown.insert(finding.to_string());
+        if fresh {
+            kept.push(source);
+        }
+        fresh
+    });
+    *producers = kept;
+}
+
+// Reader attribution is complete before two policies share one repair.
+const fn display_verdict(listing_failed: bool, finding: &crate::Finding) -> bool {
+    use crate::Finding;
+    match finding {
+        Finding::VacuousSurface { .. }
+        | Finding::NothingGoverned { .. }
+        | Finding::UngovernedActivation { .. }
+        | Finding::SpdxIdleRow { .. }
+        | Finding::InterchangeIdleRow { .. }
+        | Finding::FilePathIdleGlossRow { .. } => !listing_failed,
+        _ => true,
     }
 }

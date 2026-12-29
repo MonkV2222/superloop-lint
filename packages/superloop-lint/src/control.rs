@@ -72,6 +72,9 @@ pub struct Row {
     /// How many occurrences of it are tolerated, when the codec has a ceiling.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maximum: Option<u64>,
+    /// The reason recorded by the owner for a path count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 impl Row {
@@ -256,13 +259,21 @@ fn quoted_toml_string(reason: &str) -> String {
     quoted
 }
 
+enum SurfaceKind {
+    Single,
+    ProseAndCode,
+}
+
 /// What the tree currently holds for one pair, beside its non-failing explanations.
 struct Observation {
     /// Each observed identity and its positive count.
     rows: BTreeMap<Identity, u64>,
     /// Human reasons that paths in the share are not governed by one half.
     explanations: Vec<String>,
-    sparse: Vec<Finding>,
+    surface: SurfaceKind,
+    selected: BTreeSet<BytePath>,
+    opened: BTreeSet<BytePath>,
+    unread: BTreeSet<BytePath>,
     complete: bool,
     failed: bool,
 }
@@ -278,11 +289,15 @@ fn observe(
     pair: &Pair,
     route: Option<ControlObservationPlan<'_>>,
     report: &mut Option<CheckReport>,
+    cache: &crate::application::burn::FamilyReads,
 ) -> Observation {
     let mut observation = Observation {
         rows: BTreeMap::new(),
         explanations: Vec::new(),
-        sparse: Vec::new(),
+        surface: SurfaceKind::Single,
+        selected: BTreeSet::new(),
+        opened: BTreeSet::new(),
+        unread: BTreeSet::new(),
         complete: false,
         failed: false,
     };
@@ -321,7 +336,7 @@ fn observe(
         return observation;
     };
     match observer {
-        Observer::BurnFamily(family) => observe_burn(root, &route, family, &mut observation),
+        Observer::BurnFamily(family) => observe_burn(root, &route, family, &mut observation, cache),
         Observer::SpdxHeaders => observe_spdx(root, &route, &mut observation),
         Observer::InterchangeEnvelopes => observe_interchange(root, &route, &mut observation),
         Observer::TextNames => observe_text_names(&route, &mut observation),
@@ -339,9 +354,7 @@ fn observe(
                 let finding = &reported.finding;
                 if reported.read_policy.is_none() && prevents_comparison(&route, finding) {
                     observation.failed = true;
-                    observation
-                        .explanations
-                        .push(format!("{finding} prevents complete observation"));
+                    observation.explanations.push(finding.to_string());
                 }
             }
             observation.complete = allowance_route_complete(
@@ -367,6 +380,8 @@ fn observe(
             | Observer::TextNames
             | Observer::FilePathCitations
     ) {
+        observation.explanations.sort();
+        observation.explanations.dedup();
         observation.complete = !observation.failed;
     }
 
@@ -391,6 +406,21 @@ pub fn allowance_route_complete<'a>(
 }
 
 fn prevents_comparison(route: &ControlObservationPlan<'_>, finding: &Finding) -> bool {
+    // An inventory entry alone says nothing about the readers of the shared check.
+    if let Finding::MissingTrackedPath { path } | Finding::TraversalFailure { path, .. } = finding
+        && let Some(plan) = route.execution()
+        && let Ok(key) = BytePath::decode(path)
+        && route.corpus().findings().contains(finding)
+    {
+        return plan.workspace().graph_failures().contains(finding)
+            || plan.profiles().failures.contains(finding)
+            || plan.labels().failures.contains(finding)
+            || plan
+                .snapshot()
+                .data_citations()
+                .iter()
+                .any(|row| row.path == key);
+    }
     evaluation_failure(finding)
         && (crate::application::governing_owner(route.partition(), finding)
             .is_none_or(|owner| owner == route.owner())
@@ -405,7 +435,8 @@ fn prevents_comparison(route: &ControlObservationPlan<'_>, finding: &Finding) ->
 )]
 pub const fn evaluation_failure(finding: &Finding) -> bool {
     match finding {
-        Finding::TraversalFailure { .. }
+        Finding::MissingTrackedPath { .. }
+        | Finding::TraversalFailure { .. }
         | Finding::SourceParseFailure { .. }
         | Finding::UnpairedBacktick { .. }
         | Finding::UnclosedCommentaryFence { .. }
@@ -493,7 +524,6 @@ pub const fn evaluation_failure(finding: &Finding) -> bool {
         | Finding::UngovernedActivation { .. }
         | Finding::VacuousSurface { .. }
         | Finding::UntrackedPath { .. }
-        | Finding::MissingTrackedPath { .. }
         | Finding::UnaccountedPath { .. }
         | Finding::MultiplyAccountedPath { .. }
         | Finding::UnderivablePackageName { .. }
@@ -614,7 +644,8 @@ const fn observes_fingerprints(observer: Observer) -> bool {
 
 /// Apply the same owner boundary when deciding whether to suggest a pair write.
 fn affects_burn_owner(route: &ControlObservationPlan<'_>, whole: bool, finding: &Finding) -> bool {
-    let Finding::TraversalFailure { path, .. } = finding else {
+    let (Finding::TraversalFailure { path, .. } | Finding::MissingTrackedPath { path }) = finding
+    else {
         return true;
     };
     whole
@@ -631,6 +662,28 @@ pub fn lowering_pair<'a>(
     fingerprints: &[Finding],
 ) -> Option<&'a Pair> {
     let snapshot = plan.snapshot();
+    if plan.execution().topology().corpus().universe() == crate::universe::UniverseKind::AsWritten
+        && matches!(
+            finding,
+            Finding::StaleBurnEntry { .. } | Finding::UnusedAllowanceCapacity { observed: 0, .. }
+        )
+    {
+        return None;
+    }
+    if let Finding::StaleBurnEntry {
+        path, found: None, ..
+    } = finding
+        && let Ok(key) = BytePath::decode(path)
+        && plan
+            .execution()
+            .topology()
+            .corpus()
+            .base()
+            .binary_search(&key)
+            .is_ok()
+    {
+        return None;
+    }
     let pair = crate::burn::declaring_pair(snapshot, finding)?;
     let route = plan.observation(pair)?;
     if snapshot
@@ -673,6 +726,7 @@ fn observe_burn(
     route: &ControlObservationPlan<'_>,
     family: &str,
     observation: &mut Observation,
+    cache: &crate::application::burn::FamilyReads,
 ) {
     let undeclared = route.migrations().map_or_else(
         || Cow::Owned(crate::burn::undeclared_surfaces(route.snapshot())),
@@ -700,18 +754,31 @@ fn observe_burn(
     let Some(list) = planned.or(compatibility.as_ref()) else {
         return;
     };
-    let (censused, findings) = census(root, list, route.corpus(), route.partition().attribution());
+    let fallback = std::cell::OnceCell::new();
+    let (censused, findings) = cache.get(family).unwrap_or_else(|| {
+        fallback.get_or_init(|| census(root, list, route.corpus(), route.partition().attribution()))
+    });
 
     // A census declared over the corpus root is observed entire, because the
     // ratchet it earns is the repository's rather than any share's.
     let whole = list.spans_corpus();
+    if list.external_values().is_none() {
+        observation.surface = SurfaceKind::ProseAndCode;
+    }
 
-    record_failures(
-        observation,
-        findings
-            .into_iter()
-            .filter(|finding| affects_burn_owner(route, whole, finding)),
+    observation.selected.extend(
+        censused
+            .selected
+            .iter()
+            .filter(|key| whole || route.partition().owner(key) == Some(route.owner()))
+            .cloned(),
     );
+    observation.opened.clone_from(&observation.selected);
+    for failure in findings {
+        if affects_burn_owner(route, whole, failure) {
+            record_failures(observation, [failure.clone()]);
+        }
+    }
 
     for row in censused.rows() {
         let Ok(path) = BytePath::decode(&row.path) else {
@@ -733,23 +800,8 @@ fn observe_burn(
 fn record_failures(observation: &mut Observation, failures: impl IntoIterator<Item = Finding>) {
     for failure in failures {
         observation.failed = true;
-        observation.explanations.push(failure.to_string());
-    }
-}
-
-fn record_sparse_paths<'a>(
-    route: &ControlObservationPlan<'_>,
-    observation: &mut Observation,
-    paths: impl Iterator<Item = &'a BytePath>,
-) {
-    for path in paths.filter(|path| route.corpus().skips_worktree(path)) {
-        observation.failed = true;
-        let finding = Finding::TraversalFailure {
-            path: path.display(),
-            message: "Git marks this missing input skip-worktree".into(),
-        };
-        observation.explanations.push(finding.to_string());
-        observation.sparse.push(finding);
+        let reason = failure.to_string();
+        observation.explanations.push(reason);
     }
 }
 
@@ -764,15 +816,31 @@ fn observe_spdx(root: &Path, route: &ControlObservationPlan<'_>, observation: &m
         },
         |content| Cow::Borrowed(content.spdx()),
     );
-    let governed: Vec<_> = selection
+    let mut errors = Vec::new();
+    let selected = selection
         .governed()
         .iter()
         .filter(|entry| entry.owner == route.owner())
-        .cloned()
-        .collect();
+        .inspect(|entry| {
+            observation.selected.insert(entry.path.clone());
+        });
+    let governed = route
+        .corpus()
+        .governed(selected, |entry| &entry.path, &mut errors);
 
-    let mut errors = Vec::new();
-    for path in violating_paths(root, route.snapshot().spdx(), &governed, &mut errors) {
+    for entry in &governed {
+        if crate::leader::catalogued(&entry.path).is_none() {
+            observation.unread.insert(entry.path.clone());
+        }
+    }
+
+    for path in violating_paths(
+        root,
+        route.snapshot().spdx(),
+        &governed,
+        &mut errors,
+        &mut observation.opened,
+    ) {
         observation
             .rows
             .insert(Identity::Path { path: path.clone() }, 1);
@@ -788,7 +856,6 @@ fn observe_spdx(root: &Path, route: &ControlObservationPlan<'_>, observation: &m
             )
         })
         .collect();
-    record_sparse_paths(route, observation, governed.iter().map(|entry| &entry.path));
     record_failures(observation, errors);
 }
 
@@ -807,15 +874,27 @@ fn observe_interchange(
         },
         |content| Cow::Borrowed(content.interchange()),
     );
-    let governed: Vec<_> = selection
+    let mut errors = Vec::new();
+    let selected = selection
         .governed()
         .iter()
         .filter(|entry| entry.owner == route.owner())
-        .cloned()
-        .collect();
+        .inspect(|entry| {
+            observation.selected.insert(entry.path.clone());
+        });
+    let governed = route
+        .corpus()
+        .governed(selected, |entry| &entry.path, &mut errors);
 
-    let mut errors = Vec::new();
-    for path in crate::interchange::violating_paths(root, &governed, &mut errors) {
+    for entry in &governed {
+        if !crate::interchange::has_reader(&entry.path) {
+            observation.unread.insert(entry.path.clone());
+        }
+    }
+
+    for path in
+        crate::interchange::violating_paths(root, &governed, &mut errors, &mut observation.opened)
+    {
         observation
             .rows
             .insert(Identity::Path { path: path.clone() }, 1);
@@ -831,11 +910,19 @@ fn observe_interchange(
             )
         })
         .collect();
-    record_sparse_paths(route, observation, governed.iter().map(|entry| &entry.path));
     record_failures(observation, errors);
 }
 
 fn observe_text_names(route: &ControlObservationPlan<'_>, observation: &mut Observation) {
+    observation.selected.extend(
+        route
+            .corpus()
+            .participating()
+            .iter()
+            .filter(|path| route.partition().owner(path) == Some(route.owner()))
+            .cloned(),
+    );
+    observation.opened.clone_from(&observation.selected);
     let activated = BTreeSet::from([route.owner().to_owned()]);
     for path in crate::names::violating_paths(
         route.corpus().participating(),
@@ -865,20 +952,32 @@ fn observe_file_path_citations(
         |content| Cow::Borrowed(content.references()),
     );
     let lexicon = Lexicon::from_tracked(route.corpus().base());
-    let governed: Vec<_> = selection
+    let mut errors = Vec::new();
+    let selected = selection
         .governed()
         .iter()
         .filter(|entry| entry.owner == route.owner())
-        .cloned()
-        .collect();
+        .inspect(|entry| {
+            observation.selected.insert(entry.path.clone());
+        });
+    let governed = route
+        .corpus()
+        .governed(selected, |entry| &entry.path, &mut errors);
 
-    let mut errors = Vec::new();
-    for (path, count) in crate::reference::counted(&crate::reference::census(
-        root,
-        &lexicon,
-        &governed,
-        &mut errors,
-    )) {
+    for entry in &governed {
+        if !crate::reference::has_reader(&entry.path) {
+            observation.unread.insert(entry.path.clone());
+        }
+    }
+
+    let taken = crate::reference::census(root, &lexicon, &governed, &mut errors);
+    observation.opened.extend(
+        taken
+            .iter()
+            .filter(|entry| entry.opened)
+            .map(|entry| entry.path.clone()),
+    );
+    for (path, count) in crate::reference::counted(&taken) {
         observation
             .rows
             .insert(Identity::Path { path: path.clone() }, count);
@@ -889,7 +988,6 @@ fn observe_file_path_citations(
         .filter(|excluded| excluded.owner == route.owner())
         .map(|excluded| crate::reference::exclusion_line(&excluded.path, &excluded.name))
         .collect();
-    record_sparse_paths(route, observation, governed.iter().map(|entry| &entry.path));
     record_failures(observation, errors);
 }
 
@@ -1435,6 +1533,7 @@ fn rows_of(rows: &Rows) -> Vec<Row> {
             .iter()
             .map(|row| Row {
                 identity: Identity::Typed(row.subject.clone()),
+                kept: None,
                 maximum: Some(row.maximum),
             })
             .collect(),
@@ -1445,6 +1544,7 @@ fn rows_of(rows: &Rows) -> Vec<Row> {
                     path: row.path.clone(),
                 },
                 maximum: Some(row.maximum),
+                kept: row.kept.clone(),
             })
             .collect(),
         // The path-set codec carries no ceiling, because the identity holds at
@@ -1454,6 +1554,7 @@ fn rows_of(rows: &Rows) -> Vec<Row> {
             .iter()
             .map(|path| Row {
                 identity: Identity::Path { path: path.clone() },
+                kept: None,
                 maximum: None,
             })
             .collect(),
@@ -1518,6 +1619,68 @@ fn raise(rows: &mut Rows, row: &Row) {
     }
 }
 
+fn is_prose(path: &BytePath) -> bool {
+    Path::new(&path.display())
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+fn assess_rows(
+    corpus: &CorpusPlan,
+    observation: &mut Observation,
+    registered: &BTreeMap<Identity, u64>,
+) -> BTreeSet<Identity> {
+    let mut deselected = BTreeSet::new();
+    if !observation.complete {
+        return deselected;
+    }
+    let split = matches!(observation.surface, SurfaceKind::ProseAndCode);
+    let prose = split && observation.selected.iter().any(is_prose);
+    let code = observation
+        .selected
+        .iter()
+        .any(|key| !split || !is_prose(key));
+    for identity in registered.keys() {
+        let Identity::Path { path } = identity else {
+            continue;
+        };
+        if observation.rows.contains_key(identity) {
+            continue;
+        }
+        let name = path.display();
+        let cause = if observation.unread.contains(path) {
+            "this policy has no reader for the file"
+        } else if observation.opened.contains(path) {
+            continue;
+        } else if observation.selected.contains(path) {
+            "the selected source was not read"
+        } else if corpus.universe() != crate::universe::UniverseKind::AsWritten
+            && corpus.base().binary_search(path).is_ok()
+            && !(if split && is_prose(path) { prose } else { code })
+        {
+            observation.failed = true;
+            let surface = if !split {
+                "surface"
+            } else if is_prose(path) {
+                "prose"
+            } else {
+                "code"
+            };
+            observation.explanations.push(format!("{name}: the index still lists the path. Check the {surface} setting in the policy file under .linter first. It selects no files. No comparison was made."));
+            continue;
+        } else {
+            deselected.insert(identity.clone());
+            continue;
+        };
+        observation.failed = true;
+        observation.explanations.push(format!(
+            "{name}: {cause}. No comparison was made. Review the row by hand."
+        ));
+    }
+    observation.complete = !observation.failed;
+    deselected
+}
+
 /// Lower every declared list to what the census now finds, and never raise one.
 ///
 /// A ceiling above the observation comes down to it, a row whose occurrences are
@@ -1536,20 +1699,25 @@ pub fn lower(
 
     for (pair, rows) in &mut lowered {
         let route = ControlObservationPlan::compatibility(snapshot, pair, corpus, partition);
-        let observation = observe(root, pair, Some(route), &mut report);
+        let mut observation = observe(root, pair, Some(route), &mut report, &BTreeMap::new());
+        assess_rows(corpus, &mut observation, &registered_of(Some(rows)));
         for reason in &observation.explanations {
             tracing::warn!(owner = %pair.owner, policy = %pair.policy, reason = %reason, "list lowering observation");
         }
         if !observation.complete {
             continue;
         }
-        lower_rows(rows, &observation.rows);
+        lower_rows(
+            rows,
+            &observation.rows,
+            corpus.universe() != crate::universe::UniverseKind::AsWritten,
+        );
     }
 
     lowered
 }
 
-fn lower_rows(rows: &mut Rows, observed: &BTreeMap<Identity, u64>) {
+fn lower_rows(rows: &mut Rows, observed: &BTreeMap<Identity, u64>, remove: bool) {
     match rows {
         Rows::PathCounts(rows) => {
             rows.retain_mut(|row| {
@@ -1560,19 +1728,23 @@ fn lower_rows(rows: &mut Rows, observed: &BTreeMap<Identity, u64>) {
 
                 // A ceiling above the observation comes down to it; one
                 // below it is growth and stays exactly where it stands.
-                row.maximum = row.maximum.min(held);
+                if held > 0 || remove {
+                    row.maximum = row.maximum.min(held);
+                }
 
-                held > 0
+                held > 0 || !remove
             });
         }
         Rows::Paths(rows) => rows.retain(|path| {
             let identity = Identity::Path { path: path.clone() };
-            observed.contains_key(&identity)
+            !remove || observed.contains_key(&identity)
         }),
         Rows::Allowances(rows) => rows.retain_mut(|row| {
             let identity = Identity::Typed(row.subject.clone());
             let held = observed.get(&identity).copied().unwrap_or_default();
-            row.maximum = row.maximum.min(held);
+            if held > 0 || remove {
+                row.maximum = row.maximum.min(held);
+            }
             row.maximum > 0
         }),
     }
@@ -1706,7 +1878,10 @@ pub fn maintain_generated_with_plan(
             crate::observation::FailureClass::Configuration,
         );
     }
-    let before_families = crate::application::burn_with_plan(plan.execution(), false).families;
+    let mut cache = crate::application::burn::FamilyReads::new();
+    let initial =
+        crate::application::burn::with_reads(plan.execution().burn_write(), false, &mut cache);
+    let before_families = initial.families;
     let mut staged = declared.lists.clone();
     let mut check_report = None;
     let mut targets = Vec::new();
@@ -1714,11 +1889,24 @@ pub fn maintain_generated_with_plan(
     let invocation = crate::repair::Invocation { root, snapshot };
     let mut repairs = Vec::new();
     let mut acceptances = Vec::new();
+    let mut notices = Vec::new();
+    let corpus = plan.execution().topology().corpus();
+    let indexed = corpus.universe() != crate::universe::UniverseKind::AsWritten;
     let mut unchanged_total = 0;
     let mut failures = coherence.len();
+    let mut by_policy = BTreeMap::<_, Vec<_>>::new();
+    for (policy, failure) in reads {
+        by_policy.entry(policy).or_default().push(failure);
+    }
     for pair in &selected {
         let subject = format!("{}/{}", pair.owner, pair.policy);
-        let mut observation = observe(root, pair, plan.observation(pair), &mut check_report);
+        let mut observation = observe(
+            root,
+            pair,
+            plan.observation(pair),
+            &mut check_report,
+            &cache,
+        );
         // Keep the first census even if check can reread the source. A partial
         // citation graph only blocks a pair whose observer uses that graph.
         if plan
@@ -1733,24 +1921,24 @@ pub fn maintain_generated_with_plan(
             record_failures(&mut observation, walk_errors.iter().cloned());
             observation.complete = false;
         }
-        for (policy, failure) in &reads {
-            if *policy == pair.policy
-                && match failure {
-                    Finding::TraversalFailure { path, .. } => BytePath::decode(path)
+        for failure in by_policy.get(pair.policy.as_str()).into_iter().flatten() {
+            if match failure {
+                Finding::TraversalFailure { path, .. } | Finding::MissingTrackedPath { path } => {
+                    BytePath::decode(path)
                         .ok()
                         .and_then(|path| plan.execution().topology().partition().owner(&path))
-                        .is_none_or(|owner| owner == pair.owner),
-                    _ => true,
+                        .is_none_or(|owner| owner == pair.owner)
                 }
-            {
+                _ => true,
+            } {
                 observation.complete = false;
                 observation.failed = true;
                 let reason = failure.to_string();
-                if !observation.explanations.contains(&reason) {
-                    observation.explanations.push(reason);
-                }
+                observation.explanations.push(reason);
             }
         }
+        observation.explanations.sort();
+        observation.explanations.dedup();
         let anomalies = declared.anomalies.get(pair).cloned().unwrap_or_default();
         if anomalies
             .iter()
@@ -1764,6 +1952,7 @@ pub fn maintain_generated_with_plan(
             )));
         }
         let registered = registered_of(declared.lists.get(pair));
+        let deselected = assess_rows(corpus, &mut observation, &registered);
         let mut added = Vec::new();
         let mut raised = Vec::new();
         let mut lowered = Vec::new();
@@ -1781,7 +1970,9 @@ pub fn maintain_generated_with_plan(
             for identity in identities {
                 let before = registered.get(&identity).copied().unwrap_or_default();
                 let observed = observation.rows.get(&identity).copied().unwrap_or_default();
-                let comparison = serde_json::json!({"identity": identity, "previous": before, "observed": observed});
+                let mut comparison = serde_json::json!({
+                    "identity": identity, "previous": before, "observed": observed
+                });
                 if observed > before {
                     growth.push(comparison.clone());
                     if mode != MaintenanceMode::Append {
@@ -1797,6 +1988,7 @@ pub fn maintain_generated_with_plan(
                     if mode == MaintenanceMode::Append {
                         let row = Row {
                             identity: identity.clone(),
+                            kept: None,
                             maximum: (!matches!(identity, Identity::Path { .. })
                                 || !matches!(declared.lists.get(pair), Some(Rows::Paths(_))))
                             .then_some(observed),
@@ -1811,11 +2003,76 @@ pub fn maintain_generated_with_plan(
                         raise(rows, &row);
                     }
                 } else if before > 0 && observed == 0 {
+                    let kept = declared
+                        .lists
+                        .get(pair)
+                        .and_then(|rows| match (rows, &identity) {
+                            (Rows::PathCounts(rows), Identity::Path { path }) => {
+                                rows.iter().find(|row| row.path == *path)?.kept.as_deref()
+                            }
+                            _ => None,
+                        });
+                    let label = match &identity {
+                        Identity::Path { path } => path.display(),
+                        Identity::Typed(subject) => serde_json::json!(subject).to_string(),
+                    };
+                    let cause = if deselected.contains(&identity) {
+                        comparison["observed"] = serde_json::Value::Null;
+                        "not_selected"
+                    } else {
+                        "zero"
+                    };
+                    comparison["cause"] = cause.into();
+                    comparison["kept"] = serde_json::json!(kept);
                     stale.push(comparison.clone());
-                    if mode != MaintenanceMode::Write {
+                    if mode != MaintenanceMode::Write || !indexed {
                         failures += 1;
                     }
-                    if mode != MaintenanceMode::Append {
+                    if !indexed {
+                        let evidence = match &identity {
+                            Identity::Path { path }
+                                if cause == "not_selected"
+                                    && corpus.base().binary_search(path).is_ok() =>
+                            {
+                                "is no longer selected in this archive"
+                            }
+                            _ if cause == "not_selected" => "is absent from this archive",
+                            _ => "counts zero in this checkout",
+                        };
+                        repairs.push(crate::Repair::edit(format!(
+                            "{label} {evidence}. as-written cannot confirm deletion. Review the source and move or remove the row and its reason by hand."
+                        )));
+                    } else if mode != MaintenanceMode::Append {
+                        let action = if mode == MaintenanceMode::Write {
+                            "will remove"
+                        } else {
+                            "would remove"
+                        };
+                        let detail = if cause == "not_selected" {
+                            format!("{label} is no longer selected by {subject}.")
+                        } else {
+                            format!("{label} counts zero.")
+                        };
+                        let advice =
+                            if pair.policy == "references.file-paths-absent" && cause == "zero" {
+                                "A file it cites may have been removed or renamed. Check its text."
+                            } else {
+                                "If the file moved, move its row and reason."
+                            };
+                        let reason = kept
+                            .map_or_else(String::new, |text| format!(" Recorded reason: {text}."));
+                        let message = format!(
+                            "{subject} {action} {label}. Previous count {before}. {detail}{reason} {advice}"
+                        );
+                        comparison["message"] = serde_json::json!(message);
+                        if mode == MaintenanceMode::Write {
+                            let mut notice = comparison.clone();
+                            notice["owner"] = serde_json::json!(pair.owner);
+                            notice["policy"] = serde_json::json!(pair.policy);
+                            notices.push(notice);
+                            comparison["message"] =
+                                serde_json::json!(message.replacen("will remove", "removed", 1));
+                        }
                         removed.push(comparison);
                     }
                 } else if before > observed {
@@ -1833,9 +2090,9 @@ pub fn maintain_generated_with_plan(
             if mode == MaintenanceMode::Write
                 && let Some(rows) = staged.get_mut(pair)
             {
-                lower_rows(rows, &observation.rows);
+                lower_rows(rows, &observation.rows, indexed);
             }
-            if mode != MaintenanceMode::Write {
+            if mode != MaintenanceMode::Write && (indexed || stale.is_empty()) {
                 let (advice, review) = if !stale.is_empty()
                     && !matches!(declared.lists.get(pair), Some(Rows::Allowances(_)))
                 {
@@ -1886,16 +2143,9 @@ pub fn maintain_generated_with_plan(
             }
             unchanged_total += equal.len();
         } else {
-            for failure in &observation.sparse {
-                if let Finding::TraversalFailure { path, .. } = failure {
-                    repairs.push(crate::Repair::edit(format!(
-                        "{subject} skipped: {path} is marked skip-worktree. Restore it with git sparse-checkout disable, or clear a manual mark with git update-index --no-skip-worktree -- {path}."
-                    )));
-                }
-            }
-            if observation.failed && observation.sparse.is_empty() {
+            if observation.failed {
                 repairs.push(crate::Repair::edit(format!(
-                    "{subject} skipped. Repair the input and repeat the command. Reasons: {}",
+                    "{subject} skipped. No comparison was made. {}",
                     observation.explanations.join(", ")
                 )));
             }
@@ -1981,10 +2231,18 @@ pub fn maintain_generated_with_plan(
                 return refused(message, crate::observation::FailureClass::Verification);
             }
         };
+        for notice in notices {
+            if let Err(error) = crate::output_policy::emit_notice(&notice) {
+                return refused(
+                    format!("Cannot report the removal: {error}. The list was left intact."),
+                    crate::observation::FailureClass::Mutation,
+                );
+            }
+        }
         let path = root.join(DIRECTORY).join(LISTS_FILE);
         if let Err(error) = replace_atomically(root, &path, rendered.as_bytes()) {
             return refused(
-                format!("{}: {error}", path.display()),
+                format!("{}: {error}. The list file is unchanged.", path.display()),
                 crate::observation::FailureClass::Mutation,
             );
         }
@@ -1992,23 +2250,40 @@ pub fn maintain_generated_with_plan(
     } else {
         before.clone()
     };
-    let converged = failures == 0 && skipped_pairs.is_empty();
     let families = if wrote {
         let refreshed = match ExecutionPlan::compile(root, crate::snapshot::configuration(root)) {
             Ok(refreshed) => refreshed,
             Err(error) => {
                 return refused(
                     format!(
-                        "cannot refresh the post-write family census: {error:?}; the list file may already have changed"
+                        "cannot refresh the post-write family census: {error:?}; the list file has changed"
                     ),
                     crate::observation::FailureClass::Publication,
                 );
             }
         };
-        crate::application::burn_with_plan(&refreshed, false).families
+        let refreshed_report = crate::application::burn_with_plan(&refreshed, false);
+        for reported in refreshed_report.findings {
+            if evaluation_failure(&reported.finding)
+                && !cache.iter().any(|(family, (_, errors))| {
+                    errors.contains(&reported.finding)
+                        && !selected.iter().any(|pair| plan.observation(pair).is_some_and(|route|
+                            matches!(route.observer(), Some(Observer::BurnFamily(name)) if name == family)
+                            && affects_burn_owner(&route, crate::burn::family_spans_corpus(family), &reported.finding)))
+                })
+            {
+                failures += 1;
+                repairs.push(crate::Repair::edit(format!(
+                    "The list changed, but verification failed. {}",
+                    reported.finding
+                )));
+            }
+        }
+        refreshed_report.families
     } else {
         before_families
     };
+    let converged = failures == 0 && skipped_pairs.is_empty();
     repairs.extend(acceptances);
     let response = serde_json::json!({
         "operation": mode.as_str(), "root": root.display().to_string(),
@@ -2025,7 +2300,7 @@ pub fn maintain_generated_with_plan(
         Ok(bytes) => bytes,
         Err(error) => {
             return refused(
-                format!("{error}; the list file may already have changed"),
+                format!("{error}; the list file has changed"),
                 crate::observation::FailureClass::Publication,
             );
         }
@@ -2348,6 +2623,7 @@ mod tests {
             &Pair::singleton("OWNER", "policy"),
             None,
             &mut report,
+            &std::collections::BTreeMap::new(),
         );
         assert!(!observation.complete);
         assert!(!observation.failed);

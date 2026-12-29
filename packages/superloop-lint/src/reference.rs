@@ -954,6 +954,7 @@ pub struct Citation {
 /// What one governed source holds, and whether its kind had a reader at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Censused<'a> {
+    pub opened: bool,
     /// The source, in the one repository coordinate system.
     pub path: &'a BytePath,
     /// The owner whose section governs it.
@@ -984,6 +985,12 @@ const fn path_values(_source: &BytePath, _text: &str) -> Vec<PathValueRegion> {
     Vec::new()
 }
 
+/// Whether this policy needs the contents of a source.
+#[must_use]
+pub fn has_reader(path: &BytePath) -> bool {
+    catalogued(path).is_some_and(|kind| !matches!(kind, crate::commentary::Reader::Opaque))
+}
+
 /// Census every governed source through the finite recognizer.
 ///
 /// This is the recognizer census over the resolved regions and nothing beside
@@ -1003,6 +1010,7 @@ pub fn census<'a>(
         .filter_map(|entry| {
             let Some(native) = crate::pattern::native_path(&entry.path) else {
                 return Some(Censused {
+                    opened: false,
                     path: &entry.path,
                     owner: &entry.owner,
                     citations: Vec::new(),
@@ -1011,18 +1019,11 @@ pub fn census<'a>(
             };
 
             let reader = catalogued(&entry.path);
-            if reader.is_some_and(|kind| !matches!(kind, crate::commentary::Reader::Opaque)) {
-                let text = match crate::burn::selected(
-                    true,
-                    root,
-                    &native,
+            if has_reader(&entry.path) {
+                let text = crate::burn::visit(
+                    crate::burn::read_input(true, root, &native, std::fs::read_to_string),
                     errors,
-                    std::fs::read_to_string,
-                ) {
-                    crate::burn::Input::Read(text) => Some(text),
-                    crate::burn::Input::Skipped => None,
-                    crate::burn::Input::Failed => return None,
-                };
+                )?;
                 if let Some(text) = text {
                     return Some(
                         match classify_carrier(
@@ -1032,6 +1033,7 @@ pub fn census<'a>(
                             &path_values(&entry.path, &text),
                         ) {
                             CarrierClassification::Catalogued(found) => Censused {
+                                opened: true,
                                 path: &entry.path,
                                 owner: &entry.owner,
                                 citations: found
@@ -1048,6 +1050,7 @@ pub fn census<'a>(
                                 uncatalogued: false,
                             },
                             CarrierClassification::Uncatalogued => Censused {
+                                opened: true,
                                 path: &entry.path,
                                 owner: &entry.owner,
                                 citations: Vec::new(),
@@ -1058,6 +1061,7 @@ pub fn census<'a>(
                 }
             }
             Some(Censused {
+                opened: false,
                 path: &entry.path,
                 owner: &entry.owner,
                 citations: Vec::new(),

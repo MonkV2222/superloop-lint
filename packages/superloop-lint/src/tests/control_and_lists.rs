@@ -1146,7 +1146,7 @@ fn a_kept_row_still_ratchets_in_both_directions() {
         &reported.finding,
         Finding::StaleBurnEntry {
             registered: 2,
-            found: 1,
+            found: Some(1),
             ..
         }
     )));

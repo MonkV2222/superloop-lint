@@ -28,7 +28,7 @@
 //! | [`mixed_shape_wildcard_and_missing_index_raise_findings`] |  | A wildcard over the wrong TOML shape and a missing array index produce distinct findings while valid sites remain selected. |
 //! | [`unselected_metadata_of_every_toml_type_remains_data`] |  | Unselected TOML metadata of different value types produces no citation findings while the selected value remains a site. |
 //! | [`malformed_source_and_empty_citation_values_fail_without_scanning_metadata`] |  | An empty selected citation and a malformed TOML source produce bad-value findings without treating metadata as citations. |
-//! | [`selected_file_read_failure_keeps_the_io_reason`] |  | When a selected TOML file disappears after planning, its finding retains the file read error. |
+//! | [`selected_file_read_failure_keeps_the_io_reason`] |  | A selected TOML file that vanishes after planning names the path and the command for staging its deletion. |
 //! | [`owner_mismatch_is_a_finding_before_value_decoding`] |  | When a selected TOML file belongs to another owner, ownership mismatch is the only finding even if its value is malformed or the file disappears. |
 //! | [`declaration_findings_belong_to_the_declaring_owner`] |  | An absent-file finding is attributed to the owner that declared the TOML citation row. |
 //! | [`empty_array_and_absent_file_have_distinct_findings`] |  | An empty selected array is reported as an empty selection, and a missing file as absent. |
@@ -232,10 +232,7 @@ fn collect_parts(
                 Ok(text) => text,
                 Err(error) => {
                     add_work(WorkCounter::ReadFailures, 1);
-                    findings.push(Finding::TraversalFailure {
-                        path: crate::pattern::display_path(&native),
-                        message: error.to_string(),
-                    });
+                    findings.push(Finding::input_failure(&native, &error));
                     continue;
                 }
             };
@@ -1282,7 +1279,7 @@ mod tests {
             Finding::SourceParseFailure { message: value, .. } if value.starts_with("malformed TOML source:"))));
     }
 
-    /// When a selected TOML file disappears after planning, its finding retains the file read error.
+    /// A selected TOML file that vanishes after planning names the path and the command for staging its deletion.
     /// ´test:unit:selected-file-read-failure-keeps-the-io-reason´
     #[test]
     fn selected_file_read_failure_keeps_the_io_reason() {
@@ -1294,11 +1291,9 @@ mod tests {
         let plan = plan(&root);
         fs::remove_file(root.path().join("docs/edges.toml")).expect("remove after planning");
         let (_, findings) = collect(&plan);
-        let cause = fs::read_to_string(root.path().join("docs/edges.toml"))
-            .expect_err("missing source")
-            .to_string();
         assert!(findings.iter().any(|finding| matches!(finding,
-            Finding::TraversalFailure { message, .. } if message == &cause)));
+            Finding::TraversalFailure { path, message }
+                if path == "docs/edges.toml" && message.contains("git rm -- docs/edges.toml"))));
     }
 
     /// When a selected TOML file belongs to another owner, ownership mismatch

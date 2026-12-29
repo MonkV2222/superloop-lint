@@ -888,13 +888,8 @@ pub fn export_versioned_with_plan(
 }
 
 fn code_head(root: &Path, file: &Path, line: usize, fallback: &str) -> Result<String, ExportError> {
-    let text =
-        crate::observation::destination::read_text(root, &root.join(file)).map_err(|error| {
-            ExportError::Reads(vec![Finding::TraversalFailure {
-                path: crate::pattern::display_path(file),
-                message: error.to_string(),
-            }])
-        })?;
+    let text = crate::observation::destination::read_text(root, &root.join(file))
+        .map_err(|error| ExportError::Reads(vec![Finding::input_failure(file, &error)]))?;
     Ok(text
         .lines()
         .nth(line.saturating_sub(1))

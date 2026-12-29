@@ -1263,10 +1263,7 @@ pub fn take_planned_constant_census_prepared(
                 census
                     .incomplete_packages
                     .insert(source.package().to_owned());
-                findings.push(Finding::TraversalFailure {
-                    path: crate::pattern::display_path(path),
-                    message: error.to_string(),
-                });
+                findings.push(Finding::input_failure(path, &error));
                 continue;
             }
         };

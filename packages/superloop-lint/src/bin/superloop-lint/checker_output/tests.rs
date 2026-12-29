@@ -89,7 +89,7 @@ fn build_mode_publishes_report_and_stamp() {
         stamp: Some(stamp.clone()),
     };
 
-    super::finish_check_command("demo", &output, &serde_json::json!({"valid": true}))
+    super::finish_check_command(&output, &serde_json::json!({"valid": true}))
         .expect("build-mode publish");
 
     assert_eq!(
@@ -112,7 +112,7 @@ fn build_mode_leaves_an_unchanged_report_untouched_on_rerun() {
     };
     let value = serde_json::json!({"valid": true});
 
-    super::finish_check_command("demo", &output, &value).expect("first publish");
+    super::finish_check_command(&output, &value).expect("first publish");
 
     let old = std::time::SystemTime::UNIX_EPOCH;
     std::fs::File::options()
@@ -122,7 +122,7 @@ fn build_mode_leaves_an_unchanged_report_untouched_on_rerun() {
         .set_times(std::fs::FileTimes::new().set_modified(old))
         .expect("pin mtime");
 
-    super::finish_check_command("demo", &output, &value).expect("second publish");
+    super::finish_check_command(&output, &value).expect("second publish");
 
     let mtime = std::fs::metadata(&report)
         .expect("metadata")
@@ -156,15 +156,15 @@ fn build_mode_publishes_a_publicly_readable_report() {
             & 0o777
     };
 
-    super::finish_check_command("demo", &output, &serde_json::json!({"valid": true}))
+    super::finish_check_command(&output, &serde_json::json!({"valid": true}))
         .expect("absent destination");
     assert_eq!(mode(&report), 0o644, "a new report must be public");
 
-    super::finish_check_command("demo", &output, &serde_json::json!({"valid": false}))
+    super::finish_check_command(&output, &serde_json::json!({"valid": false}))
         .expect("changed destination");
     assert_eq!(mode(&report), 0o644, "a rewritten report stays public");
 
-    super::finish_check_command("demo", &output, &serde_json::json!({"valid": false}))
+    super::finish_check_command(&output, &serde_json::json!({"valid": false}))
         .expect("unchanged destination");
     assert_eq!(mode(&report), 0o644, "an unchanged report stays public");
 }
@@ -180,7 +180,7 @@ fn a_half_specified_output_mode_is_invalid() {
         stamp: None,
     };
     assert!(matches!(
-        super::finish_check_command("demo", &output, &serde_json::json!({})),
+        super::finish_check_command(&output, &serde_json::json!({})),
         Err(super::CheckResultError::InvalidMode),
     ));
     let stamp_only = super::CheckOutputArgs {
@@ -188,7 +188,7 @@ fn a_half_specified_output_mode_is_invalid() {
         stamp: Some(dir.path().join("suite.ok")),
     };
     assert!(matches!(
-        super::finish_check_command("demo", &stamp_only, &serde_json::json!({})),
+        super::finish_check_command(&stamp_only, &serde_json::json!({})),
         Err(super::CheckResultError::InvalidMode),
     ));
 }
@@ -212,7 +212,7 @@ fn failed_report_write_creates_no_stamp() {
     };
 
     assert!(matches!(
-        super::finish_check_command("demo", &output, &serde_json::json!({})),
+        super::finish_check_command(&output, &serde_json::json!({})),
         Err(super::CheckResultError::Io(_)),
     ));
     assert!(
@@ -234,7 +234,7 @@ fn build_mode_rejects_aliased_report_and_stamp() {
     };
     std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
 
-    let error = super::finish_check_command("demo", &output, &serde_json::json!({"valid": true}))
+    let error = super::finish_check_command(&output, &serde_json::json!({"valid": true}))
         .expect_err("aliased report/stamp");
 
     // The failure precedes publication: no report bytes, no stamp.

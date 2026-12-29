@@ -47,12 +47,19 @@ pub fn burn_with_plan(plan: &ExecutionPlan, write: bool) -> BurnReport {
 }
 
 pub fn burn_with_write_plan(plan: BurnWritePlan<'_>, write: bool) -> BurnReport {
+    with_reads(plan, write, &mut FamilyReads::new())
+}
+
+pub type FamilyReads = std::collections::BTreeMap<String, (crate::burn::BurnCensus, Vec<Finding>)>;
+
+pub fn with_reads(plan: BurnWritePlan<'_>, write: bool, cache: &mut FamilyReads) -> BurnReport {
     let root = plan.root();
     let mut families = Vec::new();
     let mut findings = plan.guard().topology().corpus().listing_failures();
 
     let inventory_available = findings.is_empty();
     let mut failures_by_policy = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for run in plan.migrations().runs() {
         if !inventory_available {
             break;
@@ -90,10 +97,15 @@ pub fn burn_with_write_plan(plan: BurnWritePlan<'_>, write: bool) -> BurnReport 
                 .cloned()
                 .map(|failure| ("burn", failure)),
         );
-        findings.extend(census_findings);
+        for failure in &census_findings {
+            if seen.insert(failure.to_string()) {
+                findings.push(failure.clone());
+            }
+        }
         findings.append(&mut judgment);
 
         families.push(reported_burn_family(list, &taken, run.declared()));
+        cache.insert(list.family().to_owned(), (taken, census_findings));
     }
 
     findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));

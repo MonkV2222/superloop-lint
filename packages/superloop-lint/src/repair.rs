@@ -117,6 +117,38 @@ impl Invocation<'_> {
     }
 }
 
+pub fn missing_input(path: &str, sparse: bool) -> String {
+    let name = crate::pattern::BytePath::decode(path)
+        .ok()
+        .and_then(|key| crate::pattern::native_path(&key))
+        .and_then(|native| native.into_os_string().into_string().ok());
+    let Some(name) = name else {
+        return "Restore this file in the checkout. Its count is unknown.".to_owned();
+    };
+    if sparse {
+        let clear = shell(&[
+            "git".into(),
+            "update-index".into(),
+            "--no-skip-worktree".into(),
+            "--".into(),
+            name,
+        ]);
+        format!(
+            "Outside the checkout. Restore it with git sparse-checkout disable, or clear a manual mark with {clear}. Its count is unknown."
+        )
+    } else {
+        let command = shell(&["git".into(), "rm".into(), "--".into(), name]);
+        format!("Restore the file or stage its deletion with {command}.")
+    }
+}
+
+pub fn missing_parts(name: String) -> String {
+    let command = shell(&["git".into(), "rm".into(), "-r".into(), "--".into(), name]);
+    format!(
+        "The folder is missing but the index lists assembly parts here. Restore it, include it in the sparse checkout or stage its deletion with {command}. Assembly could not be verified."
+    )
+}
+
 fn shell(words: &[String]) -> String {
     words
         .iter()
@@ -699,6 +731,9 @@ impl Finding {
             Self::UndeclaredBurnSurface { .. } => {
                 Repair::edit("Declare the files this family checks.")
             }
+            Self::StaleBurnEntry { found: None, .. } if context.pair.is_none() => {
+                Repair::edit("Check the prose and code places first. If the file moved, move its row and reason.")
+            }
             Self::StaleBurnEntry { .. } => context.pair.map_or_else(
                 || {
                     Repair::edit(
@@ -846,9 +881,7 @@ impl Finding {
                 Repair::edit("Correct the surface to select participating paths.")
             }
             Self::UntrackedPath { .. } => Repair::embedded(),
-            Self::MissingTrackedPath { .. } => {
-                Repair::edit("Restore it, or stage the deletion with git rm.")
-            }
+            Self::MissingTrackedPath { path } => Repair::edit(missing_input(path, false)),
             Self::UnaccountedPath { path, .. } => {
                 let path_hint = if crate::pattern::BytePath::decode(path)
                     .is_ok_and(|raw| raw.as_bytes().iter().any(|b| !b.is_ascii_graphic()))

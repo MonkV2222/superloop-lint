@@ -1036,9 +1036,9 @@ pub struct BurnRow {
 /// What one burn list's census found.
 #[derive(Debug, Clone, Default)]
 pub struct BurnCensus {
+    pub selected: BTreeSet<BytePath>,
     occurrences: Vec<BurnOccurrence>,
     rows: Vec<BurnRow>,
-    files_scanned: usize,
 }
 
 impl BurnCensus {
@@ -1056,8 +1056,8 @@ impl BurnCensus {
 
     /// How many files the census read.
     #[must_use]
-    pub const fn files_scanned(&self) -> usize {
-        self.files_scanned
+    pub fn files_scanned(&self) -> usize {
+        self.selected.len()
     }
 
     /// Whether this census found nothing at all to register.
@@ -1141,34 +1141,37 @@ pub fn census(
     let mut census = BurnCensus::default();
     let mut findings = Vec::new();
 
-    for (key, path) in sources(corpus, list.prose(), "md") {
-        if list.is_excluded(&key, attribution) {
-            continue;
-        }
-
-        let Input::Read(text) =
-            selected(false, root, &path, &mut findings, std::fs::read_to_string)
-        else {
-            continue;
-        };
-
-        census.files_scanned += 1;
+    let matches_source = |key: &BytePath, path: &Path, trees: &[Place], extension: &str| {
+        trees.iter().any(|tree| tree.under(key))
+            && path
+                .extension()
+                .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+            && !list.is_excluded(key, attribution)
+    };
+    for (key, path, text) in inputs(
+        root,
+        corpus,
+        &mut findings,
+        |key, path| matches_source(key, path, list.prose(), "md"),
+        std::fs::read_to_string,
+    ) {
+        census.selected.insert(key.clone());
 
         match list.shape() {
             Shape::Retired(family) => {
                 census
                     .occurrences
-                    .extend(retired(&path, &text, *family, list.recognizer()));
+                    .extend(retired(path, &text, *family, list.recognizer()));
             }
             Shape::ResidualLitter => census.occurrences.extend(residual(
-                &path,
+                path,
                 &text,
                 list.recognizer(),
                 scan_residual_markdown,
             )),
             Shape::RepositoryRecordNumber => {
                 census.occurrences.extend(repository_record_numbers(
-                    &path,
+                    path,
                     &text,
                     &markdown_regions(&text),
                 ));
@@ -1176,59 +1179,55 @@ pub fn census(
             Shape::Legacy(_) | Shape::UnlabelledTodo => {
                 census
                     .occurrences
-                    .extend(occurrences(scan_legacy(&path, &text, list.rules())));
+                    .extend(occurrences(scan_legacy(path, &text, list.rules())));
             }
             Shape::UnlabelledLegacy | Shape::ExternalValues => {}
         }
     }
 
     for extension in list.shape().code_extensions() {
-        for (key, path) in sources(corpus, list.code(), extension) {
-            if list.is_excluded(&key, attribution) {
-                continue;
-            }
-
-            let Input::Read(text) =
-                selected(false, root, &path, &mut findings, std::fs::read_to_string)
-            else {
-                continue;
-            };
-
-            census.files_scanned += 1;
+        for (key, path, text) in inputs(
+            root,
+            corpus,
+            &mut findings,
+            |key, path| matches_source(key, path, list.code(), extension),
+            std::fs::read_to_string,
+        ) {
+            census.selected.insert(key.clone());
 
             match list.shape() {
                 Shape::Legacy(rules) => census
                     .occurrences
-                    .extend(occurrences(scan_comments(&path, &text, rules))),
+                    .extend(occurrences(scan_comments(path, &text, rules))),
                 Shape::RepositoryRecordNumber => {
                     census.occurrences.extend(repository_record_numbers(
-                        &path,
+                        path,
                         &text,
                         &rust_regions(&text),
                     ));
                 }
                 Shape::UnlabelledTodo => {
-                    census.occurrences.extend(unlabelled_todos(&path, &text));
+                    census.occurrences.extend(unlabelled_todos(path, &text));
                 }
                 Shape::UnlabelledLegacy => {
-                    census.occurrences.extend(unlabelled_legacy(&path, &text));
+                    census.occurrences.extend(unlabelled_legacy(path, &text));
                 }
                 Shape::Retired(family) => census.occurrences.extend(retired_comments(
-                    &path,
+                    path,
                     &text,
                     *family,
                     list.recognizer(),
                 )),
                 Shape::ResidualLitter if *extension == "sh" => {
                     census.occurrences.extend(residual(
-                        &path,
+                        path,
                         &text,
                         list.recognizer(),
                         scan_residual_script,
                     ));
                 }
                 Shape::ResidualLitter => census.occurrences.extend(residual(
-                    &path,
+                    path,
                     &text,
                     list.recognizer(),
                     scan_residual_comments,
@@ -1254,19 +1253,20 @@ fn census_external(
     let mut census = BurnCensus::default();
     let mut findings = Vec::new();
 
-    for (key, path) in whole_file_sources(corpus, external.surface()) {
-        if list.is_excluded(&key, attribution) {
-            continue;
-        }
-
-        let Input::Read(bytes) = selected(false, root, &path, &mut findings, std::fs::read) else {
-            continue;
-        };
-
-        census.files_scanned += 1;
+    for (key, path, bytes) in inputs(
+        root,
+        corpus,
+        &mut findings,
+        |key, _| {
+            external.surface().iter().any(|tree| tree.under(key))
+                && !list.is_excluded(key, attribution)
+        },
+        std::fs::read,
+    ) {
+        census.selected.insert(key.clone());
         census
             .occurrences
-            .extend(external_occurrences(&path, &bytes, external.values()));
+            .extend(external_occurrences(path, &bytes, external.values()));
     }
 
     finish_census(&mut census);
@@ -1519,76 +1519,69 @@ pub fn observed_path(finding: &Finding, failures: &[Finding]) -> bool {
     };
     !failures.iter().any(|failure| match failure {
         Finding::TraversalFailure { path: failed, .. }
-        | Finding::SourceParseFailure { path: failed, .. } => failed == path,
+        | Finding::MissingTrackedPath { path: failed }
+        | Finding::SourceParseFailure { path: failed, .. } => {
+            failed == "." || Path::new(path).starts_with(failed)
+        }
         _ => true,
     })
 }
 
-/// A skipped path contributes no carrier. A failed input holds its pair.
-pub enum Input<T> {
-    Read(T),
-    Skipped,
-    Failed,
+/// A list excuses a defect only while its input is available.
+pub fn admitted_file(root: &Path, relative: &Path, findings: &mut Vec<Finding>) {
+    match root.join(relative).symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => findings.push(Finding::TraversalFailure {
+            path: crate::pattern::display_path(relative),
+            message: "The listed path is not a regular file. Restore it or review its row by hand."
+                .into(),
+        }),
+        Err(error) => findings.push(Finding::input_failure(relative, &error)),
+    }
 }
 
-pub fn selected<T>(
-    skip_absent: bool,
+/// Open only a regular input. A path policy can omit actual directories.
+pub fn read_input<T>(
+    skip_directory: bool,
     root: &Path,
     relative: &Path,
-    findings: &mut Vec<Finding>,
     read: impl FnOnce(PathBuf) -> std::io::Result<T>,
-) -> Input<T> {
+) -> Result<Option<T>, Box<Finding>> {
     let path = root.join(relative);
-    let result = crate::observation::destination::read_path(root, &path).and_then(|resolved| {
-        if skip_absent && resolved.is_dir() {
-            return Ok(None);
-        }
-        crate::observation::destination::regular_file(&resolved)?;
-        read(resolved).map(Some)
-    });
+    crate::observation::destination::read_path(root, &path)
+        .and_then(|resolved| {
+            if skip_directory && resolved.metadata()?.is_dir() {
+                return Ok(None);
+            }
+            crate::observation::destination::regular_file(&resolved)?;
+            read(resolved).map(Some)
+        })
+        .map_err(|error| Box::new(Finding::input_failure(relative, &error)))
+}
+
+/// Retain each failed selection or read before visiting the next name.
+pub fn visit<T>(result: Result<T, Box<Finding>>, findings: &mut Vec<Finding>) -> Option<T> {
     match result {
-        Ok(Some(value)) => Input::Read(value),
-        Ok(None) => Input::Skipped,
-        Err(error) if skip_absent && crate::observation::destination::absent(&path, &error) => {
-            Input::Skipped
-        }
+        Ok(value) => Some(value),
         Err(error) => {
-            findings.push(Finding::TraversalFailure {
-                path: crate::pattern::display_path(relative),
-                message: error.to_string(),
-            });
-            Input::Failed
+            findings.push(*error);
+            None
         }
     }
 }
 
-/// Every tracked source below the declared whole-file surface, without duplicates.
-fn whole_file_sources(corpus: &CorpusPlan, trees: &[Place]) -> Vec<(BytePath, PathBuf)> {
-    corpus
-        .natives()
-        .iter()
-        .filter(|(key, _)| trees.iter().any(|tree| tree.under(key)))
-        .map(|(key, native)| (key.clone(), native.clone()))
-        .collect()
-}
-
-/// Every source of one extension below any declared tree, in path order.
-///
-/// A tree that is not there contributes nothing and raises nothing: a surface may
-/// name a target directory a package does not carry yet, and a census that
-/// complained would make declaring the surface a commitment to create it.
-fn sources(corpus: &CorpusPlan, trees: &[Place], extension: &str) -> Vec<(BytePath, PathBuf)> {
-    corpus
-        .natives()
-        .iter()
-        .filter(|(key, _)| trees.iter().any(|tree| tree.under(key)))
-        .filter(|(_, native)| {
-            native
-                .extension()
-                .is_some_and(|found| found.eq_ignore_ascii_case(extension))
-        })
-        .map(|(key, native)| (key.clone(), native.clone()))
-        .collect()
+fn inputs<'a, T>(
+    root: &'a Path,
+    corpus: &'a CorpusPlan,
+    findings: &'a mut Vec<Finding>,
+    accepts: impl Fn(&BytePath, &Path) -> bool + 'a,
+    read: impl Fn(PathBuf) -> std::io::Result<T> + 'a,
+) -> impl Iterator<Item = (&'a BytePath, &'a Path, T)> {
+    corpus.selected(accepts).filter_map(move |(key, input)| {
+        let path = visit(input, findings)?;
+        let value = visit(read_input(false, root, path, &read), findings)??;
+        Some((key, path, value))
+    })
 }
 
 /// Verify one burn list's ratchet against its census, in both directions.
@@ -1628,7 +1621,10 @@ pub fn verify(list: &BurnList, census: &BurnCensus, declared: &[RegisterRow]) ->
                 family: list.family().to_owned(),
                 path: entry.path.clone(),
                 registered: entry.count,
-                found,
+                found: crate::pattern::BytePath::decode(&entry.path)
+                    .ok()
+                    .filter(|key| census.selected.contains(key))
+                    .map(|_| found),
                 location: entry.location.clone(),
             });
         }

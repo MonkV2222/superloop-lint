@@ -135,6 +135,7 @@ pub fn fix_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixReport {
     let packages = plan.workspace().packages().to_vec();
     let mut workspace_findings = plan.guard().topology().corpus().listing_failures();
     workspace_findings.extend_from_slice(plan.workspace().findings());
+    workspace_findings.extend_from_slice(&plan.profiles().failures);
     let adoption = plan.guard().labels().adoption();
     let sources =
         plan.profiles()
@@ -213,6 +214,7 @@ pub fn fix_todo_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixRep
     let packages = plan.workspace().packages().to_vec();
     let mut workspace_findings = plan.guard().topology().corpus().listing_failures();
     workspace_findings.extend_from_slice(plan.workspace().findings());
+    workspace_findings.extend_from_slice(&plan.profiles().failures);
     let adoption = plan.guard().labels().adoption();
     let sources =
         plan.profiles()

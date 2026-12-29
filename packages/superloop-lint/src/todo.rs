@@ -627,10 +627,7 @@ pub fn take_planned_todo_census(
         let text = match crate::observation::destination::read_text(root, &root.join(path)) {
             Ok(text) => text,
             Err(error) => {
-                findings.push(Finding::TraversalFailure {
-                    path: crate::pattern::display_path(path),
-                    message: error.to_string(),
-                });
+                findings.push(Finding::input_failure(path, &error));
                 continue;
             }
         };

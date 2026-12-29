@@ -3,7 +3,7 @@
 
 use super::{
     AssembleReport, AssembledDocument, Assembly, AssemblyWritePlan, ExecutionPlan, Finding, Path,
-    ReportedFinding, Severity, part_duplicate_mints, verify_assembly, write_assembly,
+    ReportedFinding, Severity, part_duplicate_mints, write_assembly,
 };
 use crate::observation::{FailureClass, StageDescriptor, StageMode, WorkCounter, add, refuse};
 
@@ -42,7 +42,11 @@ pub fn assemble_with_write_plan(plan: AssemblyWritePlan<'_>, write: bool) -> Ass
             let _stage = crate::observation_span!("assemble.verify").entered();
             add(WorkCounter::ChecksRun, 1);
             add(WorkCounter::ItemsInspected, 1);
-            verify_assembly(root, assembly)
+            crate::assembly::verify_in_corpus(
+                root,
+                assembly,
+                Some(plan.guard().topology().corpus()),
+            )
         };
 
         if !assembled.dormant {

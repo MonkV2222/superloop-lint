@@ -57,7 +57,6 @@ const STARTUP_STAGES: &[StageDescriptor] = &[
     ]),
     StageDescriptor::new("admission.arguments", StageMode::Admit),
     StageDescriptor::new("admission.setup", StageMode::Admit),
-    StageDescriptor::new("admission.output", StageMode::Admit),
     StageDescriptor::new("publication.result", StageMode::Publish),
 ];
 pub const UNADMITTED_PROFILE: Profile = Profile {
@@ -127,7 +126,6 @@ pub enum StageOutcome {
 #[serde(rename_all = "kebab-case")]
 pub enum FailureClass {
     Usage,
-    Terminal,
     Configuration,
     Plan,
     Reader,
@@ -141,7 +139,6 @@ impl FailureClass {
     pub const fn wire(self) -> &'static str {
         match self {
             Self::Usage => "usage",
-            Self::Terminal => "terminal",
             Self::Configuration => "configuration",
             Self::Plan => "plan",
             Self::Reader => "reader",
@@ -154,7 +151,6 @@ impl FailureClass {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "usage" => Some(Self::Usage),
-            "terminal" => Some(Self::Terminal),
             "configuration" => Some(Self::Configuration),
             "plan" => Some(Self::Plan),
             "reader" => Some(Self::Reader),

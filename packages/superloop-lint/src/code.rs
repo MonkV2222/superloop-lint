@@ -950,10 +950,7 @@ pub fn take_planned_code_citations(
                 citations.extend(read);
                 findings.extend(reported);
             }
-            Err(error) => findings.push(Finding::TraversalFailure {
-                path: crate::pattern::display_path(path),
-                message: error.to_string(),
-            }),
+            Err(error) => findings.push(Finding::input_failure(path, &error)),
         }
     }
 

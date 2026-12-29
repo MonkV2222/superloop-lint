@@ -171,6 +171,7 @@ pub(super) fn project_from_plan(
     let packages = plan.workspace().packages().to_vec();
     let mut workspace_findings = plan.guard().topology().corpus().listing_failures();
     workspace_findings.extend_from_slice(plan.workspace().findings());
+    workspace_findings.extend_from_slice(&plan.profiles().failures);
     let (census, census_findings) = {
         let _stage = crate::observation_span!("project.census").entered();
         take_planned_census(root, plan.profiles().sources())

@@ -990,6 +990,10 @@ fn final_component(bytes: &[u8]) -> &[u8] {
 /// have written, and what the naming ruling changed is that the linter no longer
 /// announces the omission. Ignoring is by type and never by parse outcome, so a
 /// file of a known type that will not parse is judged and fails.
+pub fn has_reader(path: &BytePath) -> bool {
+    carrier(path).is_some()
+}
+
 fn carrier(path: &BytePath) -> Option<Carrier> {
     let component = final_component(path.as_bytes());
 
@@ -1423,6 +1427,7 @@ fn envelopes(
     governed: &[Governed],
     errors: &mut Vec<Finding>,
     tolerated: &BTreeSet<&BytePath>,
+    mut opened: impl FnMut(&BytePath),
 ) -> Vec<(String, Vec<Defect>, Carrier)> {
     let mut read = Vec::new();
 
@@ -1432,21 +1437,26 @@ fn envelopes(
             continue;
         };
 
-        if tolerated.contains(&entry.path) || root.join(&full).is_symlink() {
-            continue;
-        }
-
         // The program reads the type from the name. A type it does not know is
         // ignored: no verdict, no finding, no burn row.
         let Some(carrier) = carrier(&entry.path) else {
             continue;
         };
 
-        let crate::burn::Input::Read(bytes) =
-            crate::burn::selected(true, root, &full, errors, std::fs::read)
-        else {
+        if tolerated.contains(&entry.path) {
+            crate::burn::admitted_file(root, &full, errors);
+            continue;
+        }
+        if root.join(&full).is_symlink() {
+            continue;
+        }
+        let Some(Some(bytes)) = crate::burn::visit(
+            crate::burn::read_input(true, root, &full, std::fs::read),
+            errors,
+        ) else {
             continue;
         };
+        opened(&entry.path);
 
         let defects = defects(carrier, &bytes);
 
@@ -1465,7 +1475,7 @@ pub fn conform(
     tolerated: &BTreeSet<&BytePath>,
     errors: &mut Vec<Finding>,
 ) -> Vec<Finding> {
-    envelopes(root, governed, errors, tolerated)
+    envelopes(root, governed, errors, tolerated, |_| {})
         .into_iter()
         .flat_map(|(path, defects, carrier)| {
             defects
@@ -1488,11 +1498,14 @@ pub fn violating_paths<'a>(
     root: &Path,
     governed: &'a [Governed],
     errors: &mut Vec<Finding>,
+    read: &mut BTreeSet<BytePath>,
 ) -> BTreeSet<&'a BytePath> {
-    let failing: BTreeSet<String> = envelopes(root, governed, errors, &BTreeSet::new())
-        .into_iter()
-        .map(|(path, _, _)| path)
-        .collect();
+    let failing: BTreeSet<String> = envelopes(root, governed, errors, &BTreeSet::new(), |key| {
+        read.insert(key.clone());
+    })
+    .into_iter()
+    .map(|(path, _, _)| path)
+    .collect();
 
     governed
         .iter()
@@ -2965,10 +2978,15 @@ mod tests {
 
         // The TOML file fails two ways and is one violation, because the identity
         // is the path and a file holds at most one.
-        let violating: Vec<String> = violating_paths(root.path(), &governed, &mut Vec::new())
-            .iter()
-            .map(|path| path.display())
-            .collect();
+        let violating: Vec<String> = violating_paths(
+            root.path(),
+            &governed,
+            &mut Vec::new(),
+            &mut std::collections::BTreeSet::new(),
+        )
+        .iter()
+        .map(|path| path.display())
+        .collect();
 
         assert_eq!(
             violating,
@@ -2993,7 +3011,7 @@ mod tests {
         std::fs::create_dir(&held).expect("directory instead of document");
         let mut errors = Vec::new();
         let _listed = conform(root.path(), &governed, &tolerated, &mut errors);
-        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
     }
 
     /// A byte-named carrier reaches its envelope verdict on Unix, where its
@@ -3054,7 +3072,15 @@ mod tests {
         );
         let (governed, _) = govern(&declared, &accounted(&paths));
         let mut errors = Vec::new();
-        assert!(super::violating_paths(&inaccessible, &governed, &mut errors).is_empty());
+        assert!(
+            super::violating_paths(
+                &inaccessible,
+                &governed,
+                &mut errors,
+                &mut std::collections::BTreeSet::new()
+            )
+            .is_empty()
+        );
         assert_eq!(errors.len(), 1);
         assert!(errors[0].to_string().contains("good.toml"));
     }

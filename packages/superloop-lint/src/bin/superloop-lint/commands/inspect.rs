@@ -2,10 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Torrust project contributors
 
 use crate::{
-    COMMAND, ExecutionPlan, ExitCode, ExportReport, ExportReportV2, Label,
-    VersionedRegistryDocument, checker_output, coverage_with_plan, export_versioned_with_plan,
-    finalizer_error_exit, finish_judgment, output, policy, report_with_plan, shape_with_plan,
-    write_versioned_export,
+    ExecutionPlan, ExitCode, ExportReport, ExportReportV2, Label, VersionedRegistryDocument,
+    checker_output, coverage_with_plan, export_versioned_with_plan, finish_judgment, output,
+    policy, report_with_plan, shape_with_plan, write_versioned_export,
 };
 use superloop_lint::observation::{FailureClass, refuse};
 
@@ -22,7 +21,6 @@ const fn finalizer_class(error: &checker_output::CheckResultError) -> FailureCla
         checker_output::CheckResultError::InconsistentRuntime(_) => FailureClass::Reader,
         checker_output::CheckResultError::InvalidMode
         | checker_output::CheckResultError::AliasedOutputs(_) => FailureClass::Usage,
-        checker_output::CheckResultError::TtyRefusal => FailureClass::Terminal,
         checker_output::CheckResultError::Io(_) => FailureClass::Publication,
     }
 }
@@ -65,12 +63,12 @@ pub fn run_citation_sites(
     };
     let publication = superloop_lint::observation_span!("publication.result");
     let _guard = publication.clone().entered();
-    if let Err(error) = checker_output::finish_check_command(COMMAND, output, &report) {
+    if let Err(error) = checker_output::finish_check_command(output, &report) {
         let class = finalizer_class(&error);
         superloop_lint::observation::refuse(&publication, class);
         policy::mark_refusal(class);
         tracing::error!(target: "superloop_lint", error = %error, "failed to publish citation sites");
-        return finalizer_error_exit(&error);
+        return output::ExitClass::Failure.exit_code();
     }
     output::ExitClass::Success.exit_code()
 }
@@ -123,7 +121,6 @@ pub fn run_export(
     let _guard = publication.clone().entered();
     let result = match &document {
         VersionedRegistryDocument::V1(document) => checker_output::finish_check_command(
-            COMMAND,
             output,
             &ExportReport {
                 owner: owner.unwrap_or_default().to_owned(),
@@ -132,7 +129,6 @@ pub fn run_export(
             },
         ),
         VersionedRegistryDocument::V2(document) => checker_output::finish_check_command(
-            COMMAND,
             output,
             &ExportReportV2 {
                 owners: document
@@ -152,7 +148,7 @@ pub fn run_export(
         superloop_lint::observation::refuse(&publication, class);
         policy::mark_refusal(class);
         tracing::error!(target: "superloop_lint", error = %error, "failed to publish export report");
-        return finalizer_error_exit(&error);
+        return output::ExitClass::Failure.exit_code();
     }
     output::ExitClass::Success.exit_code()
 }
