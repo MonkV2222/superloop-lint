@@ -69,12 +69,13 @@ where
     } else {
         match (&output.report, &output.stamp) {
             (None, None) => finish_check_command(output, &outcome.report),
-            (Some(report_path), Some(stamp_path)) => validate_outputs(report_path, stamp_path)
-                .and_then(|()| {
+            (Some(report_path), Some(stamp_path)) => {
+                validate_outputs(report_path, stamp_path, None).and_then(|()| {
                     write_json_report_if_changed(report_path, &outcome.report)
                         .map(|_change| ())
                         .map_err(CheckResultError::from)
-                }),
+                })
+            }
             _ => Err(CheckResultError::InvalidMode),
         }
     };
@@ -230,11 +231,19 @@ pub enum CheckResultError {
     AliasedOutputs(#[from] publication::AliasedOutputs),
 }
 
-fn validate_outputs(
+/// Check every destination before the register or report is written.
+///
+/// # Errors
+/// Returns the conflicting options or the path inspection error.
+pub fn validate_outputs(
     report: &std::path::Path,
     stamp: &std::path::Path,
+    register: Option<&std::path::Path>,
 ) -> Result<(), CheckResultError> {
-    let outputs = [("--write-report", report), ("--write-stamp", stamp)];
+    let mut outputs = vec![("--write-report", report), ("--write-stamp", stamp)];
+    if let Some(path) = register {
+        outputs.push(("--out", path));
+    }
     publication::ensure_distinct_outputs(&outputs).map_err(|error| match error {
         publication::OutputValidationError::AliasedOutputs(alias) => alias.into(),
         publication::OutputValidationError::WorkingDirectory(source) => source.into(),
@@ -269,7 +278,7 @@ pub fn finish_check_command<T: serde::Serialize>(
         }
 
         (Some(report_path), Some(stamp_path)) => {
-            validate_outputs(report_path, stamp_path)?;
+            validate_outputs(report_path, stamp_path, None)?;
             // The checker CLI contract reports the check result, not
             // the publication's freshness components; a mode-repaired
             // report is still a current report.

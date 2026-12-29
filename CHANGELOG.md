@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.41.0
+
+### What may change for you
+
+- A missing, unreadable or unwritable path can now give `fmt` exit 3 with a report where it used to give 1 without one. Read `changed` for completed edits and `rejected` for failures before retrying. Other files can already have changed.
+- `export` now needs permission to create a file in the output folder and replace the register. It now refuses symbolic links, pipes and devices, including `/dev/stdout`. Give it a regular file or a new name. Replacement breaks hard links and takes the folder's default access list, which can change who may read it. After an interruption, check that the export has stopped before removing a leftover `.publication-staged-*` file. An untracked copy can block writes in a tracked-exclusive checkout.
+- `export` now refuses before writing if `--out` names the same file as `--write-report` or `--write-stamp`. With `--write-report` it used to replace the register with the report and exit 0.
+
+### What gets better
+
+- A failed replacement leaves the previous register intact. If only the report fails, the message tells you the register is complete.
+- After a failed edit, `fmt`, `fix`, `project` and `assemble` check the original text and try to put it back if necessary. They tell you when to compare the file with a good copy.
+- `project --write` keeps a test matrix when a tracked test is missing from a sparse checkout. Restore the source before regenerating.
+- In `tracked-exclusive`, an unreadable folder gives one `traversal_failure` for the folder in place of a `missing_tracked_path` for each file. Restore access before retrying.
+- In `tracked-exclusive`, an unreadable Git index is now reported alone. Files are no longer called untracked.
+
 ## 0.40.0
 
 ### What may newly fail

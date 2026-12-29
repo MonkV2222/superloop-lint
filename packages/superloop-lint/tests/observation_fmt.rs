@@ -126,9 +126,12 @@ fn formatter_direct_and_refusal_observation() {
         .arg(&missing)
         .output()
         .expect("refusal");
-    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(refused.status.code(), Some(3));
     let payload = final_observation(&refused);
-    assert_eq!(stage_by_path(&payload, &["fmt"])["failures"]["reader"], 1);
+    assert_eq!(
+        stage_by_path(&payload, &["fmt"])["outcomes"]["completed"],
+        1
+    );
     assert_eq!(
         stage_by_path(&payload, &["fmt", "fmt.discover"])["failures"]["reader"],
         1
@@ -229,11 +232,24 @@ fn formatter_command_refusal_classes() {
     let mutation = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
         .arg("fmt")
         .arg(&readonly)
+        .arg(root.path().join("gone.md"))
+        .args(["a.md", "b.md"].map(|name| {
+            let path = root.path().join(name);
+            std::fs::write(&path, "A line that is\nhard wrapped.\n").expect("write fixture");
+            path
+        }))
         .output()
         .expect("mutation run");
-    assert_eq!(mutation.status.code(), Some(1));
+    assert_eq!(mutation.status.code(), Some(3));
+    let report: serde_json::Value =
+        serde_json::from_slice(&mutation.stdout).expect("published result");
+    assert_eq!(report["files_changed"], 2);
+    assert_eq!(report["files_rejected"], 2);
     let payload = final_observation(&mutation);
-    assert_eq!(stage_by_path(&payload, &["fmt"])["failures"]["mutation"], 1);
+    assert_eq!(
+        stage_by_path(&payload, &["fmt"])["outcomes"]["completed"],
+        1
+    );
     assert_eq!(
         stage_by_path(&payload, &["fmt", "fmt.write"])["failures"]["mutation"],
         1

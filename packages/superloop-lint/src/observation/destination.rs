@@ -184,16 +184,69 @@ pub fn render(original: &str, proposed: &str) -> String {
 pub(crate) fn write_project(
     root: &Path,
     path: &Path,
-    original: &str,
+    original: Option<&str>,
     proposed: &str,
 ) -> io::Result<()> {
     project_path(root, path)?;
-    let rendered = render(original, proposed);
-    if rendered == original {
+    let rendered = render(original.unwrap_or_default(), proposed);
+    if Some(rendered.as_str()) == original {
         return Ok(());
     }
 
-    write(path, rendered)
+    write_with_recovery(path, original, &rendered)
+}
+
+/// On failure, try once to put existing text back. Verify the bytes before reporting recovery.
+pub(crate) fn write_with_recovery(
+    path: &Path,
+    original: Option<&str>,
+    rendered: &str,
+) -> io::Result<()> {
+    use io::Write;
+    let Err(error) = write(path, rendered) else {
+        return Ok(());
+    };
+    let Some(text) = original else {
+        return Err(io::Error::other(
+            if path
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            {
+                format!("could not be created. {error}. Check access to its folder and free space.")
+            } else {
+                format!(
+                    "this new file may be incomplete. Writing failed ({error}). Delete it and run the command again."
+                )
+            },
+        ));
+    };
+    let intact = || std::fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes());
+    let state = if intact() {
+        "The file was not changed."
+    } else {
+        let _stage = crate::observation_span!("publication.destination.write").entered();
+        let restored = std::fs::File::options()
+            .write(true)
+            .truncate(false)
+            .open(path)
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.set_len(text.len() as u64)
+            });
+        if restored.is_ok() {
+            add(Counter::DestinationsWritten, 1);
+            add(Counter::BytesWritten, text.len() as u64);
+        }
+        if !intact() {
+            return Err(io::Error::other(format!(
+                "this file may be incomplete. Writing failed ({error}), and the original text could not be put back. Compare it with your last good copy before you continue."
+            )));
+        }
+        "The original text was put back."
+    };
+    Err(io::Error::other(format!(
+        "could not be written. {error}. {state} Check write access and free space."
+    )))
 }
 
 /// A missing referent does not make an existing link a bootstrap destination.
@@ -270,4 +323,95 @@ pub fn publish_file(
         }
     }
     result
+}
+
+/// The shared publisher sets 0644. Stage privately until the register's group is in place.
+pub(crate) fn replace_register(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+    let _stage = crate::observation_span!("publication.destination.write").entered();
+    let name = path.display();
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let old = match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => {
+            return Err(format!(
+                "{name}: this is a symbolic link. Give the path of a regular file."
+            ));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!(
+                "{name}: this is not a regular file. Give the path of a regular file."
+            ));
+        }
+        Ok(meta) => {
+            std::fs::File::options().write(true).open(path).map_err(|error| format!("{name}: the existing register cannot be written. {error}. Change its permissions or choose another path."))?;
+            Some(meta)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            return Err(format!(
+                "{name}: part of this path is a file where a folder is needed. Give a file name in an existing folder."
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if matches!(folder.try_exists(), Ok(false)) {
+                return Err(format!(
+                    "{name}: the folder {} does not exist. Create it or correct the path.",
+                    folder.display()
+                ));
+            }
+            None
+        }
+        Err(error) => {
+            return Err(format!(
+                "{name}: could not be inspected. {error}. Check access to the folder it is in."
+            ));
+        }
+    };
+    let publish = || -> io::Result<()> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".publication-staged-");
+        #[cfg(unix)]
+        builder.permissions(std::fs::Permissions::from_mode(if old.is_some() {
+            0o600
+        } else {
+            0o666
+        }));
+        // The builder appends " at path " and the name of a discarded file.
+        let staged = builder.tempfile_in(folder).map_err(|error| {
+            let text = error.to_string();
+            io::Error::other(text.split(" at path ").next().unwrap_or(&text).to_owned())
+        })?;
+        staged.as_file().write_all(bytes)?;
+        #[cfg(unix)]
+        if let Some(meta) = &old {
+            let file = staged.as_file();
+            if fchown(file, Some(meta.uid()), Some(meta.gid())).is_err() {
+                fchown(file, None, Some(meta.gid())).map_err(|error| {
+                    io::Error::other(format!("its group could not be kept ({error})"))
+                })?;
+            }
+            file.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o777))?;
+        }
+        staged.as_file().sync_all()?;
+        staged.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    };
+    publish().map_err(|error| {
+        let state = if old.is_some() {
+            format!("could not be replaced. {error}. The previous register is unchanged.")
+        } else {
+            format!("could not be written. {error}. No register was written.")
+        };
+        format!("{name}: {state} Check free space and access to its folder.")
+    })?;
+    add(Counter::DestinationsWritten, 1);
+    add(
+        Counter::BytesWritten,
+        u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+    );
+    Ok(())
 }

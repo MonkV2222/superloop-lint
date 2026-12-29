@@ -361,6 +361,7 @@ fn missing_working_directory_is_an_io_error() {
         let error = super::validate_outputs(
             std::path::Path::new("report"),
             std::path::Path::new("stamp"),
+            None,
         )
         .expect_err("removed working directory");
         assert!(matches!(error, super::CheckResultError::Io(_)));

@@ -6,13 +6,13 @@ Requests guide work on interoperability, publishing and authoring conventions. W
 
 ## Planned work
 
-### 0.41.0 · Independent work goes on (M, 28 December)
+### Keep a missing constant pin visible (S, 29 December)
 
-**Need.** One failed directory can suppress unrelated publications, comparisons and edits.
+**Need.** When a constant's identity stands in `#[doc = "…"]` or a one-line `/** … */`, `project --write` can drop the missing pin finding and exit 0 without writing the pin.
 
-**Change.** Preserve every reader’s attribution before combining messages. Scope holds to the affected assemblies, pairs, projection inputs and fix collision domains. Keep formatting readable siblings. Publish exports atomically so a failed write preserves the previous register. Warn when the prose or code half of a surface selects no files even if the other half still has inputs. Limit `export --owner` to its definition sources and shared prerequisites.
+**Change.** Keep each source's findings until the writer has located the identity and written the pin.
 
-**Done when.** A command names a failed input even when the work you asked for succeeded. A mixed judgment fails visibly. A required read failure leaves the prior registry untouched.
+**Done when.** For both spellings the pin is written or the finding stays.
 
 ### Escape terminal controls in JSON (S, 28 December)
 
@@ -100,6 +100,8 @@ Review package-relative legacy classification, nested Git explanations, finding 
 
 ## On request
 
+- **Export one owner from fewer inputs (29 December).** Revisit `export --owner` if unrelated definition failures regularly block publication. First show that package attribution, shared definitions and internal link targets are complete for the requested owner.
+
 - **Export statement text by kind (28 December).** Optionally include each selected statement's text from its label definition up to the next label definition or heading, or EOF, for statement-by-statement release comparison.
 
 - **Workspace discovery.** Decide whether to honour `workspace.exclude` (27 December). Exclusions change which packages supply owners, dependency edges and writer inputs. Review a glob with both included and excluded packages before changing the selection.
@@ -113,6 +115,16 @@ Review package-relative legacy classification, nested Git explanations, finding 
 - **Distribution.** Stage tagged installations and specifications (17 December) when installer support is agreed. Maintain the imported Markdown writer in a fork of the original project, keep one patch branch per upstream state without rewriting any branch, and verify that the snapshot equals the corresponding patched tree (26 December). The form of the imported snapshot still needs a design. See (`[TOOLS-dec:linter:adopted-markdown-writer-fork-route]`).
 
 ## Declined
+
+- Recording which policy noticed each unreadable file would change no result. When a shared file cannot be read, every comparison that may depend on it already stops.
+
+- Writing some assembled pages although a folder could not be listed could miss an untracked file there. In `tracked-exclusive`, one such file forbids every write. The command would also have to report success beside a failed read.
+
+- Letting `burn` compare one owner or folder while another cannot be read could remove a valid exception. File names outside the selection decide what counts as a file reference.
+
+- Letting `project` write although a file is missing or cannot be read could produce a matrix or index without that file's entries.
+
+- Letting `fix` go on with unread files, or checking only the edited files for uncommitted changes, could miss a test that already uses the same name.
 
 - Compiling a byte regex for every path rule raised median check time on a large tools checkout from 2.716 to 4.430 seconds in three runs each on 28 December 2026.
 

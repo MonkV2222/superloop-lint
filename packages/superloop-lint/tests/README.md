@@ -41,6 +41,8 @@
 |(`test:integration:retired-import-with-nested-owner-has-one-diagnostic`)||A retired import with a nested row reports only its spelling refusal.|
 |(`test:integration:retired-import-row-refuses-and-converted-tree-checks`)||A retired import row names the checked repair fragments, and the converted tree passes the check.|
 |(`test:integration:retired-fingerprint-row-refuses-check-and-maintenance`)||A fingerprint row refuses check and the audit, append, and write maintenance modes that read the list.|
+|(`test:integration:replacing-a-register-keeps-its-permission-bits`)||Replacing a register keeps its permission bits.|
+|(`test:integration:a-file-size-limit-keeps-the-original-bytes`)||A file size limit leaves the register intact and lets the formatter put back the original.|
 |(`test:integration:an-export-round-trips-through-the-import-loader`)|cli|Export writes every fixture mint with its kind and head, and the import loader reads it back with the same relation.|
 |(`test:integration:prefixed-export-publishes-all-and-selected-local-owners`)|cli|Bare prefixed export publishes the complete local roster, including owners with no labels, and selection writes a singleton version-two registry. A producer exports both local owners in one registry; selection retains a singleton.|
 |(`test:integration:prefixed-registry-import-resolves-renamed-and-overridden-citations`)|cli|A consumer imports one registry with a prefix override and rename and resolves segmented bracketed and data citations with reach per effective owner. A consumer resolves both aliases from one registry with direct reach per alias.|
@@ -136,6 +138,7 @@
 |(`test:integration:a-dangling-parts-directory-is-active`)||A declared directory with a broken link cannot go dormant.|
 |(`test:integration:a-malformed-row-blocks-publication`)||A malformed manifest row cannot shorten the publication.|
 |(`test:integration:pins-wait-for-the-package-implementations`)||A broken implementation file cannot erase the trait pins.|
+|(`test:integration:two-sparse-sources-keep-their-matrix`)||Two sparse sources keep their matrix and get one finding each.|
 |(`test:integration:a-skipped-matrix-has-no-stale-verdict`)||A partial census permits no stale matrix verdict.|
 |(`test:integration:a-failed-python-census-keeps-the-folder-rows`)||An unreadable Python sibling leaves the mixed matrix intact.|
 |(`test:integration:an-unreadable-publication-is-not-absent`)||A failed publication comparison preserves the existing publication.|
@@ -168,7 +171,7 @@
 |(`test:integration:check-reports-an-unformatted-file-without-writing-it`)|fmt|Formatter check mode reports every path that would change, exits with the linter's findings status, and leaves the named file byte-for-byte alone.|
 |(`test:integration:check-continues-after-a-guard-rejection`)|fmt|Formatter check mode records a guard rejection for one file and still reports a later file that would reflow, so one unsafe source does not hide the rest of the requested paths.|
 |(`test:integration:records-every-non-guard-failure-in-check-and-write-modes`)|fmt|Both formatter modes record an unreadable file and invalid UTF-8 independently while retaining a good file's result; write mode formats that good file over the same tree.|
-|(`test:integration:traversal-failure-aborts-before-any-file-is-formatted`)|fmt|An unreadable directory aborts discovery before either formatter mode enters its per-file loop, so even an earlier reflowable file remains unchanged and no report is emitted. On uid 0 the test returns early because mode bits cannot make the directory unreadable.|
+|(`test:integration:traversal-failure-allows-other-files-to-be-formatted`)|fmt|Both modes report an unreadable directory and the change to a readable file. On uid 0 the test returns early because mode bits cannot make the directory unreadable.|
 |(`test:integration:leaves-block-quotes-byte-identical-in-check-and-write-modes`)|fmt|Formatter check mode reports no changes or rejections for ordinary, multi-paragraph, and list-item block quotes, and write mode leaves the fixture byte-identical.|
 |(`test:integration:leaves-reference-links-and-loose-lists-byte-identical-in-check-and-write-modes`)|fmt|Formatter check mode reports no changes or rejections for shortcut, collapsed, full-reference and image references beside loose, nested and quoted lists, and write mode leaves the fixture byte-identical.|
 |(`test:integration:reflowing-one-list-item-keeps-accepted-neighbors-unchanged`)|fmt|Reflowing one item leaves accepted neighboring items byte-identical and a second write changes nothing.|

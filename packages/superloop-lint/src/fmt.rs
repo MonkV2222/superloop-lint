@@ -174,9 +174,9 @@ enum FormatErrorKind {
     Guard(GuardRejection),
 }
 
-/// A command failure from traversal, writing, or a formatter request error.
+/// An invalid formatter request.
 ///
-/// Per-file read, source-parse, serialization, and integrity-guard failures are recorded as
+/// Discovery, read, formatting and write failures are recorded as
 /// `FormatRejection` values instead, allowing the formatter to continue through
 /// the rest of the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +184,20 @@ pub struct FormatError {
     message: String,
     kind: FormatErrorKind,
     origin: FailureClass,
+}
+
+impl FormatRejection {
+    fn io(path: &Path, kind: &str, cause: String, elapsed: Duration) -> Self {
+        Self {
+            path: path.to_string_lossy().into_owned(),
+            kind: kind.to_owned(),
+            cause,
+            event_index: None,
+            difference: None,
+            input_range: None,
+            elapsed_micros: elapsed.as_micros(),
+        }
+    }
 }
 
 impl FormatError {
@@ -212,13 +226,6 @@ impl FormatError {
     fn usage_at(path: &Path, message: impl std_fmt::Display) -> Self {
         Self {
             origin: FailureClass::Usage,
-            ..Self::at(path, message)
-        }
-    }
-
-    fn write_at(path: &Path, message: impl std_fmt::Display) -> Self {
-        Self {
-            origin: FailureClass::Mutation,
             ..Self::at(path, message)
         }
     }
@@ -278,6 +285,7 @@ impl std_fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 struct PlannedWrite {
+    source: String,
     line: usize,
     path: PathBuf,
     rendered: String,
@@ -300,18 +308,18 @@ struct PlannedWrite {
 ///
 /// # Errors
 ///
-/// Returns an error when a path cannot be traversed or when a write fails.
+/// Returns an error for an explicitly supplied link, special file or non-Markdown file.
 pub fn format_paths(paths: &[PathBuf], check: bool) -> Result<FormatReport, FormatError> {
     let started = Instant::now();
+    let mut rejected = Vec::new();
     let files = {
         let span = crate::observation_span!("fmt.discover");
         let _stage = span.clone().entered();
-        markdown_files(paths)
+        markdown_files(paths, &mut rejected, &span)
             .inspect_err(|error| observation::refuse(&span, error.failure_class()))?
     };
     let files_scanned = files.len();
     let mut planned = Vec::new();
-    let mut rejected = Vec::new();
 
     for path in files {
         let file_started = Instant::now();
@@ -328,17 +336,18 @@ pub fn format_paths(paths: &[PathBuf], check: bool) -> Result<FormatReport, Form
                 } else {
                     "read_failure"
                 };
-                let cause = format!("could not read: {error}");
+                let cause = if error.kind() == std::io::ErrorKind::InvalidData {
+                    "this is not UTF-8 text. Convert it to UTF-8 and run fmt again.".to_owned()
+                } else {
+                    format!("could not be read. {error}. Check access to this file.")
+                };
 
-                rejected.push(FormatRejection {
-                    path: path.to_string_lossy().into_owned(),
-                    kind: kind.to_owned(),
+                rejected.push(FormatRejection::io(
+                    &path,
+                    kind,
                     cause,
-                    event_index: None,
-                    difference: None,
-                    input_range: None,
-                    elapsed_micros: file_started.elapsed().as_micros(),
-                });
+                    file_started.elapsed(),
+                ));
                 continue;
             }
         };
@@ -359,11 +368,30 @@ pub fn format_paths(paths: &[PathBuf], check: bool) -> Result<FormatReport, Form
                 line: changed_line(&source, &rendered),
                 path,
                 rendered,
+                source,
                 elapsed: file_started.elapsed(),
             });
         }
     }
 
+    let changed = apply_planned(planned, check, &mut rejected);
+    rejected.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(FormatReport {
+        check,
+        files_scanned,
+        files_changed: changed.len(),
+        files_rejected: rejected.len(),
+        changed,
+        rejected,
+        elapsed_micros: started.elapsed().as_micros(),
+    })
+}
+
+fn apply_planned(
+    planned: Vec<PlannedWrite>,
+    check: bool,
+    rejected: &mut Vec<FormatRejection>,
+) -> Vec<FormatChange> {
     let mut changed = Vec::with_capacity(planned.len());
 
     for mut change in planned {
@@ -371,12 +399,20 @@ pub fn format_paths(paths: &[PathBuf], check: bool) -> Result<FormatReport, Form
             let span = crate::observation_span!("fmt.write");
             let _stage = span.clone().entered();
             let write_started = Instant::now();
-            crate::observation::destination::write(&change.path, &change.rendered).map_err(
-                |error| {
-                    observation::refuse(&span, FailureClass::Mutation);
-                    FormatError::write_at(&change.path, format_args!("could not write: {error}"))
-                },
-            )?;
+            if let Err(error) = crate::observation::destination::write_with_recovery(
+                &change.path,
+                Some(&change.source),
+                &change.rendered,
+            ) {
+                observation::refuse(&span, FailureClass::Mutation);
+                rejected.push(FormatRejection::io(
+                    &change.path,
+                    "write_failure",
+                    error.to_string(),
+                    change.elapsed + write_started.elapsed(),
+                ));
+                continue;
+            }
             change.elapsed += write_started.elapsed();
         }
 
@@ -400,15 +436,7 @@ pub fn format_paths(paths: &[PathBuf], check: bool) -> Result<FormatReport, Form
         });
     }
 
-    Ok(FormatReport {
-        check,
-        files_scanned,
-        files_changed: changed.len(),
-        files_rejected: rejected.len(),
-        changed,
-        rejected,
-        elapsed_micros: started.elapsed().as_micros(),
-    })
+    changed
 }
 
 /// Format one Markdown document in memory.
@@ -919,41 +947,88 @@ fn reflow_soft_breaks<'a>(
     reflowed
 }
 
-fn markdown_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, FormatError> {
+fn invalid_input(path: &Path, metadata: &fs::Metadata) -> Option<&'static str> {
+    if metadata.is_symlink() {
+        Some("symbolic links are not followed by the formatter")
+    } else if !metadata.is_file() {
+        Some("expected a file or directory")
+    } else if !is_markdown(path) {
+        Some("expected a Markdown file")
+    } else {
+        None
+    }
+}
+
+fn markdown_files(
+    paths: &[PathBuf],
+    rejected: &mut Vec<FormatRejection>,
+    span: &tracing::Span,
+) -> Result<Vec<PathBuf>, FormatError> {
     let mut pending: Vec<PathBuf> = paths.iter().rev().cloned().collect();
     let mut files = BTreeSet::new();
 
-    while let Some(path) = pending.pop() {
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| FormatError::at(&path, format_args!("could not inspect: {error}")))?;
-
-        if metadata.file_type().is_symlink() {
-            return Err(FormatError::usage_at(
-                &path,
-                "symbolic links are not followed by the formatter",
-            ));
+    let mut reject = |path: &Path, cause: String| {
+        observation::refuse(span, FailureClass::Reader);
+        rejected.push(FormatRejection::io(
+            path,
+            "read_failure",
+            cause,
+            Duration::ZERO,
+        ));
+    };
+    let inspect = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            format!("{error}. Check the name, or leave it out if the file was renamed or deleted.")
         }
-
-        if metadata.is_file() {
-            if !is_markdown(&path) {
-                return Err(FormatError::usage_at(&path, "expected a Markdown file"));
+        _ => format!("could not be inspected. {error}. Check access to the folder it is in."),
+    };
+    let mut seen = BTreeSet::new();
+    while let Some(path) = pending.pop() {
+        if !seen.insert(path.as_os_str().to_owned()) {
+            continue;
+        }
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                reject(&path, inspect(error));
+                continue;
+            }
+        };
+        if !metadata.is_dir() {
+            if let Some(reason) = invalid_input(&path, &metadata) {
+                return Err(FormatError::usage_at(&path, reason));
             }
             files.insert(path);
             continue;
         }
 
-        if !metadata.is_dir() {
-            return Err(FormatError::usage_at(&path, "expected a file or directory"));
-        }
-
-        let entries = fs::read_dir(&path)
-            .map_err(|error| FormatError::at(&path, format_args!("could not read: {error}")))?;
+        let entries = match fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(error) => {
+                reject(
+                    &path,
+                    format!(
+                        "could not be listed. {error}. Files in it were not formatted. Restore access and run fmt again."
+                    ),
+                );
+                continue;
+            }
+        };
         let mut children = Vec::new();
 
         for entry in entries {
-            let entry = entry.map_err(|error| {
-                FormatError::at(&path, format_args!("could not read an entry: {error}"))
-            })?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    reject(
+                        &path,
+                        format!(
+                            "some entries could not be read, so files may have been left out. {error}. Run fmt again."
+                        ),
+                    );
+                    continue;
+                }
+            };
             if entry.file_name().eq_ignore_ascii_case(".git") {
                 continue;
             }
@@ -975,10 +1050,13 @@ fn markdown_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, FormatError> {
                 child.push(entry.file_name());
                 PathBuf::from(child)
             };
-            let file_type = entry.file_type().map_err(|error| {
-                FormatError::at(&child, format_args!("could not inspect: {error}"))
-            })?;
-
+            let file_type = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) => {
+                    reject(&child, inspect(error));
+                    continue;
+                }
+            };
             if file_type.is_dir() || (file_type.is_file() && is_markdown(&child)) {
                 children.push(child);
             }

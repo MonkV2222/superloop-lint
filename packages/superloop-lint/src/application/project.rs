@@ -109,27 +109,33 @@ pub fn project_with(
     project_from_plan(&writer, names, write)
 }
 
-fn name_skipped_matrices(
-    census_findings: &mut [Finding],
-    incomplete: &std::collections::BTreeSet<PathBuf>,
-) {
-    for folder in incomplete {
-        if let Some(
-            Finding::TraversalFailure { message, .. } | Finding::SourceParseFailure { message, .. },
-        ) = census_findings.iter_mut().find(|finding| {
-            super::failed_sources(std::slice::from_ref(finding)).any(|path| {
-                crate::pattern::BytePath::decode(path)
-                    .ok()
-                    .and_then(|bytes| crate::pattern::native_path(&bytes))
-                    .is_some_and(|source| source.parent() == Some(folder.as_path()))
+fn name_skipped_matrix(findings: &mut [Finding], folder: &MatrixFolder, write: bool) {
+    use std::fmt::Write as _;
+    for finding in findings {
+        let (Finding::TraversalFailure { path, message }
+        | Finding::SourceParseFailure { path, message }) = finding
+        else {
+            continue;
+        };
+        if crate::pattern::BytePath::decode(path)
+            .ok()
+            .and_then(|bytes| crate::pattern::native_path(&bytes))
+            .is_some_and(|source| {
+                source == folder.directory() || source.parent() == Some(folder.directory())
             })
-        }) {
-            use std::fmt::Write as _;
-            let _written = write!(
-                message,
-                " (skipping {})",
-                crate::pattern::display_path(&folder.join("README.md"))
-            );
+        {
+            let outcome = if write {
+                "left unchanged"
+            } else {
+                "not checked"
+            };
+            let readme = crate::pattern::display_path(&folder.readme());
+
+            if !message.ends_with(['.', '?', '!']) {
+                message.push('.');
+            }
+            let _written = write!(message, " The matrix in {readme} was {outcome}.");
+            break;
         }
     }
 }
@@ -191,7 +197,8 @@ pub(super) fn project_from_plan(
         cover(&packages, &census)
     };
 
-    let incomplete = super::incomplete_folders(&census_findings);
+    let mut incomplete = super::incomplete_folders(&census_findings);
+    incomplete.extend(super::incomplete_folders(&plan.profiles().failures));
     let mut findings: Vec<Finding> = workspace_findings
         .into_iter()
         .chain(census_findings)
@@ -212,6 +219,11 @@ pub(super) fn project_from_plan(
         let _stage = crate::observation_span!("project.index").entered();
         sweep_indexes(root, &assets, &indexes, write, &mut findings)
     };
+    let constant = {
+        let _stage = crate::observation_span!("project.constant").entered();
+        sweep_constants(plan, &pins, write, &mut findings)
+    };
+
     let matrix = {
         let _stage = crate::observation_span!("project.matrix").entered();
         sweep_matrices(
@@ -224,14 +236,7 @@ pub(super) fn project_from_plan(
             &mut findings,
         )
     };
-    let constant = {
-        let _stage = crate::observation_span!("project.constant").entered();
-        sweep_constants(plan, &pins, write, &mut findings)
-    };
-
-    name_skipped_matrices(&mut findings, &incomplete);
-    findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
-
+    super::sort_findings(&mut findings);
     let review_projection = findings.iter().any(needs_review);
     let configuration_blocked = !write && !super::verify_write_guard(plan.guard()).1.is_empty();
     let reported: Vec<ReportedFinding> = findings
@@ -335,22 +340,28 @@ pub(super) fn sweep_constants(
 
     outcome.considered = governed.len();
     outcome.unchanged = analysis.pinned;
-    outcome.rewritten = analysis.stale_pins;
-    outcome.bootstrapped = analysis.missing_pins;
-
     if !write {
+        outcome.rewritten = analysis.stale_pins;
+        outcome.bootstrapped = analysis.missing_pins;
+
         findings.extend(constant_findings);
 
         return outcome;
     }
 
+    let mut edits = BTreeMap::<PathBuf, (usize, usize)>::new();
     findings.extend(constant_findings.into_iter().filter(|finding| {
-        !matches!(
-            finding,
-            Finding::MissingConstantPin { .. } | Finding::WrongConstantPin { .. }
-        )
+        match finding {
+            Finding::MissingConstantPin { location, .. } => {
+                edits.entry(location.path().to_owned()).or_default().0 += 1;
+            }
+            Finding::WrongConstantPin { location, .. } => {
+                edits.entry(location.path().to_owned()).or_default().1 += 1;
+            }
+            _ => return true,
+        }
+        false
     }));
-
     let mut by_source: BTreeMap<PathBuf, Vec<&CoveredConstant>> = BTreeMap::new();
 
     for constant in governed {
@@ -385,7 +396,7 @@ pub(super) fn sweep_constants(
             crate::observation::destination::write_project(
                 root,
                 &root.join(&path),
-                &text,
+                Some(&text),
                 &rewritten,
             )
         };
@@ -394,6 +405,9 @@ pub(super) fn sweep_constants(
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),
             });
+        } else if let Some((missing, stale)) = edits.get(&path) {
+            outcome.bootstrapped += missing;
+            outcome.rewritten += stale;
         }
     }
 
@@ -461,18 +475,12 @@ pub(super) fn sweep_indexes(
             continue;
         };
 
-        if had {
-            outcome.rewritten += 1;
-        } else {
-            outcome.bootstrapped += 1;
-        }
-
         let write_result = {
             let _stage = crate::observation_span!("project.index.write").entered();
             crate::observation::destination::write_project(
                 root,
                 &root.join(&path),
-                &text,
+                Some(&text),
                 &rewritten,
             )
         };
@@ -481,6 +489,10 @@ pub(super) fn sweep_indexes(
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),
             });
+        } else if had {
+            outcome.rewritten += 1;
+        } else {
+            outcome.bootstrapped += 1;
         }
     }
 
@@ -502,7 +514,14 @@ pub(super) fn sweep_matrices(
         planned_folders(plan.profiles().sources(), names, subscription);
     findings.extend(walk_findings);
 
-    found.retain(|folder| !incomplete.contains(folder.directory()));
+    super::sort_findings(findings);
+    found.retain(|folder| {
+        if !incomplete.contains(folder.directory()) {
+            return true;
+        }
+        name_skipped_matrix(findings, folder, write);
+        false
+    });
 
     if !write {
         let (analysis, verification) = verify_planned_matrices(root, &found, assets);
@@ -561,18 +580,12 @@ pub(super) fn write_one_matrix(
         return;
     };
 
-    if existing.is_some() {
-        outcome.rewritten += 1;
-    } else {
-        outcome.bootstrapped += 1;
-    }
-
     let write_result = {
         let _stage = crate::observation_span!("project.matrix.write").entered();
         crate::observation::destination::write_project(
             root,
             &root.join(&readme),
-            existing.as_deref().unwrap_or_default(),
+            existing.as_deref(),
             &written,
         )
     };
@@ -581,5 +594,9 @@ pub(super) fn write_one_matrix(
             path: crate::pattern::display_path(&readme),
             message: error.to_string(),
         });
+    } else if existing.is_some() {
+        outcome.rewritten += 1;
+    } else {
+        outcome.bootstrapped += 1;
     }
 }

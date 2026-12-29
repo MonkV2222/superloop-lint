@@ -840,7 +840,7 @@ impl CorpusPlan {
         }
         let key = BytePath::decode(&crate::pattern::display_path(name)).ok()?;
         self.base.binary_search(&key).ok()?;
-        Some(indexed_absence(&key, &self.skip_worktree))
+        Some(self.indexed_absence(&key))
     }
 
     /// The declared universe authority.
@@ -903,9 +903,15 @@ impl CorpusPlan {
             .ok_or_else(|| Box::new(self.unavailable(key)))
     }
 
+    fn indexed_absence(&self, key: &BytePath) -> Finding {
+        folder_failure(key, &self.findings)
+            .cloned()
+            .unwrap_or_else(|| indexed_absence(key, &self.skip_worktree))
+    }
+
     fn unavailable(&self, key: &BytePath) -> Finding {
         if self.skips_worktree(key) || self.missing.contains(key) {
-            indexed_absence(key, &self.skip_worktree)
+            self.indexed_absence(key)
         } else {
             Finding::TraversalFailure {
                 path: key.display(),
@@ -2280,14 +2286,36 @@ fn indexed_absence(key: &BytePath, skip_worktree: &BTreeSet<BytePath>) -> Findin
     }
 }
 
+// Display escapes preserve slashes. Match only whole path components.
+fn folder_failure<'a>(key: &BytePath, failures: &'a [Finding]) -> Option<&'a Finding> {
+    let name = key.display();
+    failures
+        .iter()
+        .filter_map(|finding| {
+            let Finding::TraversalFailure { path, .. } = finding else {
+                return None;
+            };
+            (path == "."
+                || name == *path
+                || name
+                    .strip_prefix(path)
+                    .is_some_and(|tail| tail.starts_with('/')))
+            .then_some((path.len(), finding))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, finding)| finding)
+}
+
 fn tracked_exclusive(
     root: &Path,
     ignore: &[IgnoreRow],
     skip_worktree: &mut BTreeSet<BytePath>,
 ) -> (Vec<BytePath>, BTreeSet<BytePath>, Vec<Finding>) {
     let (base, mut findings) = read_index(root, skip_worktree);
+    if base.is_empty() && !findings.is_empty() {
+        return (base, BTreeSet::new(), findings);
+    }
     let (checkout, walk_findings) = walk_as_written(root, true);
-    findings.extend(walk_findings);
 
     let tracked: BTreeSet<_> = base.iter().cloned().collect();
     let written: BTreeSet<_> = checkout.into_iter().collect();
@@ -2301,12 +2329,27 @@ fn tracked_exclusive(
     }
 
     let missing: BTreeSet<_> = tracked.difference(&written).cloned().collect();
-    findings.extend(
-        missing
-            .iter()
-            .map(|key| indexed_absence(key, skip_worktree)),
-    );
-
+    let mut counts = BTreeMap::new();
+    for key in &missing {
+        if let Some(Finding::TraversalFailure { path, .. }) = folder_failure(key, &walk_findings) {
+            *counts.entry(path.clone()).or_insert(0_usize) += 1;
+        } else {
+            findings.push(indexed_absence(key, skip_worktree));
+        }
+    }
+    for mut failure in walk_findings {
+        if let Finding::TraversalFailure { path, message } = &mut failure
+            && let Some(count) = counts.remove(path)
+        {
+            let files = if count == 1 {
+                "1 tracked file in it was".to_owned()
+            } else {
+                format!("{count} tracked files in it were")
+            };
+            *message = format!("{message} {files} not checked.");
+        }
+        findings.push(failure);
+    }
     (base, missing, findings)
 }
 
@@ -2407,25 +2450,27 @@ fn collect_as_written(
     findings: &mut Vec<Finding>,
     skip_git: bool,
 ) {
+    let folder = if relative.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        crate::pattern::display_path(relative)
+    };
+    let unlisted = |error: std::io::Error| Finding::TraversalFailure {
+        path: folder.clone(),
+        message: format!("could not be listed. {error}. Restore access and run the command again."),
+    };
     let entries = match fs::read_dir(root.join(relative)) {
         Ok(entries) => entries,
         Err(error) => {
-            findings.push(Finding::TraversalFailure {
-                path: crate::pattern::display_path(relative),
-                message: error.to_string(),
-            });
+            findings.push(unlisted(error));
             return;
         }
     };
-
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                findings.push(Finding::TraversalFailure {
-                    path: crate::pattern::display_path(relative),
-                    message: error.to_string(),
-                });
+                findings.push(unlisted(error));
                 continue;
             }
         };
@@ -2438,7 +2483,9 @@ fn collect_as_written(
             Err(error) => {
                 findings.push(Finding::TraversalFailure {
                     path: crate::pattern::display_path(&child),
-                    message: error.to_string(),
+                    message: format!(
+                        "could not be inspected. {error}. Restore access and run the command again."
+                    ),
                 });
                 continue;
             }
@@ -2472,7 +2519,7 @@ fn byte_path(path: &Path) -> Result<BytePath, String> {
 #[cfg(not(unix))]
 fn byte_path(path: &Path) -> Result<BytePath, String> {
     let bytes = crate::pattern::path_bytes(path)
-        .ok_or_else(|| String::from("the native path is not text"))?;
+        .ok_or_else(|| String::from("the native path is not text."))?;
     BytePath::from_bytes(bytes).map_err(|error| error.to_string())
 }
 

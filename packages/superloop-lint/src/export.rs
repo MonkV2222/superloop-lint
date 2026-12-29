@@ -934,8 +934,7 @@ fn source_commit(root: &Path) -> String {
 ///
 /// Returns a named output refusal when the path cannot be written.
 pub fn write_export(document: &RegistryDocument, out: &Path) -> Result<(), String> {
-    crate::observation::destination::write(out, document.render())
-        .map_err(|error| format!("cannot write export {}: {error}", out.display()))
+    crate::observation::destination::replace_register(out, document.render().as_bytes())
 }
 
 /// Write either registry version at the requested output path.
@@ -946,8 +945,7 @@ pub fn write_versioned_export(
     document: &VersionedRegistryDocument,
     out: &Path,
 ) -> Result<(), String> {
-    crate::observation::destination::write(out, document.render())
-        .map_err(|error| format!("cannot write export {}: {error}", out.display()))
+    crate::observation::destination::replace_register(out, document.render().as_bytes())
 }
 
 /// Report fields of a completed export command.

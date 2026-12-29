@@ -94,13 +94,20 @@ pub fn run_export(
                 FailureClass::Verification
             };
             policy::mark_refusal(class);
-            tracing::error!(target: "superloop_lint", refusal, "label export refused");
+            tracing::error!(target: "superloop_lint", %refusal, "{refusal}");
             return output::ExitClass::Failure.exit_code();
         }
     };
     if let Err(refusal) = policy::require_consistent_runtime() {
         policy::mark_refusal(FailureClass::Reader);
         tracing::error!(target: "superloop_lint", %refusal, "label export refused");
+        return output::ExitClass::Failure.exit_code();
+    }
+    if let (Some(report), Some(stamp)) = (&output.report, &output.stamp)
+        && let Err(error) = checker_output::validate_outputs(report, stamp, Some(out))
+    {
+        policy::mark_refusal(finalizer_class(&error));
+        tracing::error!(target: "superloop_lint", %error, "Give the register, report and stamp distinct paths. {error}");
         return output::ExitClass::Failure.exit_code();
     }
     let span = superloop_lint::observation_span!("export.write");
@@ -114,7 +121,7 @@ pub fn run_export(
     };
     if let Err(refusal) = write {
         policy::mark_refusal(FailureClass::Mutation);
-        tracing::error!(target: "superloop_lint", refusal, "label export refused");
+        tracing::error!(target: "superloop_lint", %refusal, "{refusal}");
         return output::ExitClass::Failure.exit_code();
     }
     let publication = superloop_lint::observation_span!("publication.result");
@@ -147,7 +154,11 @@ pub fn run_export(
         let class = finalizer_class(&error);
         superloop_lint::observation::refuse(&publication, class);
         policy::mark_refusal(class);
-        tracing::error!(target: "superloop_lint", error = %error, "failed to publish export report");
+        let cause = match &error {
+            checker_output::CheckResultError::Io(source) => source.to_string(),
+            _ => error.to_string(),
+        };
+        tracing::error!(target: "superloop_lint", error = %cause, "{}: the register was written completely, but its report or stamp was not. {}. You do not need to export again.", out.display(), cause.trim_end_matches('.'));
         return output::ExitClass::Failure.exit_code();
     }
     output::ExitClass::Success.exit_code()

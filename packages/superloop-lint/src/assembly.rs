@@ -725,11 +725,11 @@ pub fn write_assembly(root: &Path, assembly: &Assembly, text: &str) -> Result<()
     }
 
     let existing = match crate::observation::destination::read_text(root, &path) {
-        Ok(source) => source,
-        Err(error) if crate::observation::destination::absent(&path, &error) => String::new(),
+        Ok(source) => Some(source),
+        Err(error) if crate::observation::destination::absent(&path, &error) => None,
         Err(error) => return Err(error.to_string()),
     };
-    crate::observation::destination::write_project(root, &path, &existing, text)
+    crate::observation::destination::write_project(root, &path, existing.as_deref(), text)
         .map_err(|error| error.to_string())
 }
 

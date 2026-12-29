@@ -14,7 +14,7 @@
 //! | [`check_reports_an_unformatted_file_without_writing_it`] | fmt | Formatter check mode reports every path that would change, exits with the linter's findings status, and leaves the named file byte-for-byte alone. |
 //! | [`check_continues_after_a_guard_rejection`] | fmt | Formatter check mode records a guard rejection for one file and still reports a later file that would reflow, so one unsafe source does not hide the rest of the requested paths. |
 //! | [`records_every_non_guard_failure_in_check_and_write_modes`] | fmt | Both formatter modes record an unreadable file and invalid UTF-8 independently while retaining a good file's result; write mode formats that good file over the same tree. |
-//! | [`traversal_failure_aborts_before_any_file_is_formatted`] | fmt | An unreadable directory aborts discovery before either formatter mode enters its per-file loop, so even an earlier reflowable file remains unchanged and no report is emitted. On uid 0 the test returns early because mode bits cannot make the directory unreadable. |
+//! | [`traversal_failure_allows_other_files_to_be_formatted`] | fmt | Both modes report an unreadable directory and the change to a readable file. On uid 0 the test returns early because mode bits cannot make the directory unreadable. |
 //! | [`leaves_block_quotes_byte_identical_in_check_and_write_modes`] | fmt | Formatter check mode reports no changes or rejections for ordinary, multi-paragraph, and list-item block quotes, and write mode leaves the fixture byte-identical. |
 //! | [`leaves_reference_links_and_loose_lists_byte_identical_in_check_and_write_modes`] | fmt | Formatter check mode reports no changes or rejections for shortcut, collapsed, full-reference and image references beside loose, nested and quoted lists, and write mode leaves the fixture byte-identical. |
 //! | [`reflowing_one_list_item_keeps_accepted_neighbors_unchanged`] | fmt | Reflowing one item leaves accepted neighboring items byte-identical and a second write changes nothing. |
@@ -729,7 +729,7 @@ fn records_every_non_guard_failure_in_check_and_write_modes() {
         report["rejected"][0]["cause"]
             .as_str()
             .expect("read failure cause")
-            .contains("could not read"),
+            .contains("could not be read"),
         "the read rejection carries its cause"
     );
     assert_eq!(
@@ -741,7 +741,7 @@ fn records_every_non_guard_failure_in_check_and_write_modes() {
         report["rejected"][1]["cause"]
             .as_str()
             .expect("source parse failure cause")
-            .contains("valid UTF-8"),
+            .contains("this is not UTF-8 text"),
         "the source-parse rejection carries its cause"
     );
 
@@ -816,9 +816,8 @@ fn verify_repository_walk(directory: &Path) {
     }
 }
 
-/// An unreadable directory aborts discovery before either formatter mode enters
-/// its per-file loop, so even an earlier reflowable file remains unchanged and
-/// no report is emitted. On uid 0 the test returns early because mode bits
+/// Both modes report an unreadable directory and the change to a readable file.
+/// On uid 0 the test returns early because mode bits
 /// cannot make the directory unreadable.
 ///
 /// # Panics
@@ -827,10 +826,10 @@ fn verify_repository_walk(directory: &Path) {
 /// written, made unreadable, or executed, or when the command violates the
 /// asserted result contract.
 ///
-/// ´claim:fmt:a-traversal-failure-aborts-before-the-per-file-loop´
-/// ´test:integration:traversal-failure-aborts-before-any-file-is-formatted´
+/// ´claim:fmt:a-traversal-failure-keeps-readable-files´
+/// ´test:integration:traversal-failure-allows-other-files-to-be-formatted´
 #[test]
-fn traversal_failure_aborts_before_any_file_is_formatted() {
+fn traversal_failure_allows_other_files_to_be_formatted() {
     let root = tempfile::tempdir().expect("temporary directory");
     #[cfg(unix)]
     verify_repository_walk(root.path());
@@ -873,26 +872,15 @@ fn traversal_failure_aborts_before_any_file_is_formatted() {
     fs::set_permissions(&unreadable, permissions).expect("restore directory permissions");
 
     for (mode, output) in [("check", check_output), ("write", write_output)] {
-        assert_eq!(output.status.code(), Some(1), "{mode} mode aborts");
-        assert!(
-            output.stdout.is_empty(),
-            "{mode} mode emits no partial report"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(unreadable.to_string_lossy().as_ref()),
-            "{mode} mode names the unreadable directory"
-        );
-        assert!(
-            stderr.contains("could not read"),
-            "{mode} mode names the traversal failure"
-        );
+        assert_eq!(output.status.code(), Some(3), "{mode}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+        assert_eq!(report["files_rejected"], 1);
+        assert_eq!(report["files_changed"], 1);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("could not be listed"));
     }
-
-    assert_eq!(
-        fs::read_to_string(&reflowable).expect("read reflowable fixture"),
-        before,
-        "write mode never reaches the earlier discovered file"
+    assert_ne!(
+        fs::read_to_string(&reflowable).expect("read fixture"),
+        before
     );
 }
 

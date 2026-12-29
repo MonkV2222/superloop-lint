@@ -251,6 +251,7 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
     };
     let mut incomplete = super::incomplete_folders(&test_reads);
     incomplete.extend(super::incomplete_folders(&code_findings));
+    incomplete.extend(super::incomplete_folders(&plan.profiles().failures));
     let (mut matrix_folders, matrix_walk_findings) = {
         let observation_span = crate::observation_span!("check.matrices.plan");
         crate::observation::apply_attribution(&observation_span, Attribution::clear());

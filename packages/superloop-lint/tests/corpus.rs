@@ -55,6 +55,8 @@
 //! | [`retired_import_with_nested_owner_has_one_diagnostic`] |  | A retired import with a nested row reports only its spelling refusal. |
 //! | [`retired_import_row_refuses_and_converted_tree_checks`] |  | A retired import row names the checked repair fragments, and the converted tree passes the check. |
 //! | [`retired_fingerprint_row_refuses_check_and_maintenance`] |  | A fingerprint row refuses check and the audit, append, and write maintenance modes that read the list. |
+//! | [`replacing_a_register_keeps_its_permission_bits`] |  | Replacing a register keeps its permission bits. |
+//! | [`a_file_size_limit_keeps_the_original_bytes`] |  | A file size limit leaves the register intact and lets the formatter put back the original. |
 //! | [`an_export_round_trips_through_the_import_loader`] | cli | Export writes every fixture mint with its kind and head, and the import loader reads it back with the same relation. |
 //! | [`prefixed_export_publishes_all_and_selected_local_owners`] | cli | Bare prefixed export publishes the complete local roster, including owners with no labels, and selection writes a singleton version-two registry. A producer exports both local owners in one registry; selection retains a singleton. |
 //! | [`prefixed_registry_import_resolves_renamed_and_overridden_citations`] | cli | A consumer imports one registry with a prefix override and rename and resolves segmented bracketed and data citations with reach per effective owner. A consumer resolves both aliases from one registry with direct reach per alias. |
@@ -150,6 +152,7 @@
 //! | [`a_dangling_parts_directory_is_active`] |  | A declared directory with a broken link cannot go dormant. |
 //! | [`a_malformed_row_blocks_publication`] |  | A malformed manifest row cannot shorten the publication. |
 //! | [`pins_wait_for_the_package_implementations`] |  | A broken implementation file cannot erase the trait pins. |
+//! | [`two_sparse_sources_keep_their_matrix`] |  | Two sparse sources keep their matrix and get one finding each. |
 //! | [`a_skipped_matrix_has_no_stale_verdict`] |  | A partial census permits no stale matrix verdict. |
 //! | [`a_failed_python_census_keeps_the_folder_rows`] |  | An unreadable Python sibling leaves the mixed matrix intact. |
 //! | [`an_unreadable_publication_is_not_absent`] |  | A failed publication comparison preserves the existing publication. |
@@ -2852,6 +2855,93 @@ fn retired_fingerprint_row_refuses_check_and_maintenance() {
     }
 }
 
+/// Replacing a register keeps its permission bits.
+///
+/// # Panics
+/// Panics if the fixture or replacement fails or a mode changes.
+/// ´test:integration:replacing-a-register-keeps-its-permission-bits´
+#[cfg(unix)]
+#[test]
+fn replacing_a_register_keeps_its_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let document = exported_fixture();
+    let folder = tempfile::tempdir().expect("register folder");
+    let path = folder.path().join("registry");
+    for mode in [0o600, 0o640, 0o664] {
+        std::fs::write(&path, "old").expect("seed");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        superloop_lint::write_export(&document, &path).expect("replace");
+        assert_eq!(
+            path.metadata().expect("register").permissions().mode() & 0o777,
+            mode
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            document.render()
+        );
+    }
+}
+
+/// A file size limit leaves the register intact and lets the formatter put back the original.
+///
+/// # Panics
+/// Panics if the fixture fails or either command loses the original bytes.
+/// ´test:integration:a-file-size-limit-keeps-the-original-bytes´
+#[cfg(unix)]
+#[test]
+fn a_file_size_limit_keeps_the_original_bytes() {
+    let root = tempfile::tempdir().expect("folder");
+    let run_limited = |limit: &str, args: &[&str]| {
+        Command::new("sh")
+            .current_dir(root.path())
+            .args([
+                "-c",
+                r#"trap "" XFSZ; ulimit -f "$1" || exit 2; shift; exec "$@""#,
+                "limit",
+                limit,
+                env!("CARGO_BIN_EXE_superloop-lint"),
+            ])
+            .args(args)
+            .output()
+            .expect("limited writer")
+    };
+    write(
+        root.path(),
+        "adr/fixture.md",
+        "## One · `sec:fixture:one`\n\n## Two · `sec:fixture:two`\n",
+    );
+    write(root.path(), "registry", "old");
+    ensure_fixture_surface(root.path());
+    track(root.path());
+    let result = run_limited("0", &["export", "--owner", "PROJECTA", "--out", "registry"]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("The previous register is unchanged.")
+    );
+    assert_eq!(
+        fs::read(root.path().join("registry")).expect("register"),
+        b"old"
+    );
+    assert!(
+        !fs::read_dir(root.path())
+            .expect("folder")
+            .flatten()
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".publication-staged-"))
+    );
+    let original = "## Hi\nText.\n".repeat(42);
+    write(root.path(), "note.md", &original);
+    let result = run_limited("1", &["fmt", "note.md"]);
+    assert_eq!(result.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("The original text was put back."));
+    assert_eq!(
+        fs::read_to_string(root.path().join("note.md")).expect("read"),
+        original
+    );
+}
+
 /// Export writes every fixture mint with its kind and head, and the import loader reads it back with the same relation.
 ///
 /// # Panics
@@ -3365,7 +3455,10 @@ fn export_refuses_bad_configuration_and_output_path() {
         .expect("run export");
     assert_eq!(failed.status.code(), Some(1));
     assert_eq!(failed.stdout, b"");
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("cannot write export"));
+    assert!(
+        String::from_utf8_lossy(&failed.stderr)
+            .contains("missing does not exist. Create it or correct the path.")
+    );
 }
 
 /// Export build mode publishes its JSON report and touches its stamp after writing the registry.
@@ -9150,6 +9243,57 @@ fn pins_wait_for_the_package_implementations() {
             .contains("impls-u32-64"),
         "{repaired}"
     );
+}
+
+/// Two sparse sources keep their matrix and get one finding each.
+///
+/// # Panics
+/// Panics if the checkout fails or a skipped file loses its row or receives write advice.
+/// ´test:integration:two-sparse-sources-keep-their-matrix´
+#[test]
+fn two_sparse_sources_keep_their_matrix() {
+    let root = characterization_projection_fixture();
+    let folder = root.path().join("packages/demo/src/tests");
+    let readme = folder.join("README.md");
+    fs::write(folder.join("second.rs"), "#[test]\nfn another() {}\n").expect("second source");
+    track(root.path());
+    let (_, report) = run(&["project", "--write"], root.path());
+    let held = fs::read(&readme).expect("matrix");
+    assert!(
+        String::from_utf8_lossy(&held).contains("another"),
+        "{report}"
+    );
+    let sources = ["resonance.rs", "second.rs"];
+    assert!(
+        Command::new("git")
+            .current_dir(&folder)
+            .args(["update-index", "--skip-worktree", "--"])
+            .args(sources)
+            .status()
+            .expect("mark")
+            .success()
+    );
+    for name in sources {
+        fs::remove_file(folder.join(name)).expect("omit");
+    }
+    let (_, report) = run(&["project", "--write"], root.path());
+    assert_eq!(fs::read(readme).expect("held"), held);
+    for name in sources {
+        assert_eq!(
+            report["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .filter(|row| row["message"].as_str().is_some_and(
+                    |text| text.starts_with(&format!("packages/demo/src/tests/{name}:"))
+                ))
+                .count(),
+            1,
+            "{report}"
+        );
+    }
+    let (_, check) = run(&["check"], root.path());
+    assert!(!check.to_string().contains("project --write"), "{check}");
 }
 
 /// A partial census permits no stale matrix verdict.

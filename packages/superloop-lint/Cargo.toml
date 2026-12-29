@@ -35,12 +35,13 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 thiserror = { workspace = true }
 
+tempfile = { workspace = true }
+
 [build-dependencies]
 superloop-source-identity = { workspace = true }
 
 [dev-dependencies]
 superloop-test-support = { workspace = true }
-tempfile = { workspace = true }
 nix = { workspace = true }
 
 [lints]

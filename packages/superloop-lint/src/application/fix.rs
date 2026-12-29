@@ -171,7 +171,7 @@ pub fn fix_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixReport {
 
     findings.append(&mut fix_findings);
     attribute_profile_owners(&mut findings, &packages, adoption);
-    findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
+    super::sort_findings(&mut findings);
 
     let reported: Vec<ReportedFinding> = findings
         .into_iter()
@@ -242,7 +242,7 @@ pub fn fix_todo_with_write_plan(plan: FixWritePlan<'_>, dry_run: bool) -> FixRep
 
     findings.append(&mut fix_findings);
     attribute_profile_owners(&mut findings, &packages, adoption);
-    findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
+    super::sort_findings(&mut findings);
 
     let reported: Vec<ReportedFinding> = findings
         .into_iter()

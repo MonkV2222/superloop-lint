@@ -131,10 +131,11 @@ pub fn missing_input(path: &str, sparse: bool) -> String {
             "update-index".into(),
             "--no-skip-worktree".into(),
             "--".into(),
-            name,
+            name.clone(),
         ]);
+        let restore = shell(&["git".into(), "restore".into(), "--".into(), name]);
         format!(
-            "Outside the checkout. Restore it with git sparse-checkout disable, or clear a manual mark with {clear}. Its count is unknown."
+            "this tracked file is not in your checkout. Run git sparse-checkout disable. If you marked it by hand, run {clear} and then {restore}."
         )
     } else {
         let command = shell(&["git".into(), "rm".into(), "--".into(), name]);
@@ -824,6 +825,11 @@ impl Finding {
             Self::UnwarrantedCommentaryMint { .. } => Repair::embedded(),
             Self::MalformedCommentaryCitation { .. } => {
                 Repair::edit("Wrap just the label span in parentheses.")
+            }
+            Self::DanglingGeneratedCitation { label, location } if context.graph_failure.is_some() => {
+                let path = context.graph_failure.unwrap_or_default();
+                *diagnosis = format!("{location}: cannot confirm the target of {label} because {path} could not be evaluated{}", location.data_note());
+                Repair::edit("Repair the reported source failure and check again.")
             }
             Self::DanglingGeneratedCitation { .. } => Repair::action(
                 "Check the source citation before regenerating.".into(),

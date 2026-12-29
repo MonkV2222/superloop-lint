@@ -122,23 +122,34 @@ const fn policy_attribution(policy: &str) -> Attribution<'_> {
     }
 }
 
+fn sort_findings(findings: &mut Vec<Finding>) {
+    let mut seen = std::collections::BTreeSet::new();
+    findings.retain(|finding| seen.insert(finding.to_string()));
+    findings.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
+}
+
 fn failed_sources(findings: &[Finding]) -> impl Iterator<Item = &str> {
     findings.iter().filter_map(|finding| match finding {
-        Finding::TraversalFailure { path, .. } | Finding::SourceParseFailure { path, .. } => {
-            Some(path.as_str())
-        }
+        Finding::MissingTrackedPath { path }
+        | Finding::TraversalFailure { path, .. }
+        | Finding::SourceParseFailure { path, .. } => Some(path.as_str()),
         _ => None,
     })
 }
 
 fn incomplete_folders(findings: &[Finding]) -> std::collections::BTreeSet<std::path::PathBuf> {
-    failed_sources(findings)
-        .filter_map(|path| {
-            let bytes = crate::pattern::BytePath::decode(path).ok()?;
-            let source = crate::pattern::native_path(&bytes)?;
-            source.parent().map(Path::to_path_buf)
-        })
-        .collect()
+    let mut folders = std::collections::BTreeSet::new();
+    for path in failed_sources(findings) {
+        if let Ok(key) = crate::pattern::BytePath::decode(path)
+            && let Some(source) = crate::pattern::native_path(&key)
+        {
+            if let Some(parent) = source.parent() {
+                folders.insert(parent.to_owned());
+            }
+            folders.insert(source);
+        }
+    }
+    folders
 }
 
 /// Keep source attribution beside each finding without adding it to its hash or JSON.

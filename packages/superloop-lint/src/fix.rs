@@ -200,6 +200,11 @@ pub fn is_tree_dirty(root: &Path) -> Result<bool, String> {
 }
 
 impl FixOutcome {
+    fn record_change(&mut self, path: PathBuf) {
+        self.files_changed += 1;
+        self.destinations.push(path);
+    }
+
     /// An untracked file matters only if this preview would rewrite it.
     ///
     /// # Errors
@@ -266,6 +271,7 @@ pub fn fix_profile(
     }
 
     for (path, file_assets) in by_file {
+        let before = (outcome.inserted, outcome.repaired);
         let text = match read_original(root, &root.join(&path), true) {
             Ok(text) => text,
             Err(error) => {
@@ -290,17 +296,20 @@ pub fn fix_profile(
                 )
             };
             if let Some(rewritten) = rewritten {
-                outcome.destinations.push(path.clone());
                 if dry_run {
+                    outcome.record_change(path);
                     continue;
                 }
                 let _stage = crate::observation_span!("fix.test.mutate").entered();
                 let file = root.join(&path);
-                if let Err(error) = write_project(root, &file, &text, &rewritten) {
+                if let Err(error) = write_project(root, &file, Some(&text), &rewritten) {
+                    (outcome.inserted, outcome.repaired) = before;
                     findings.push(Finding::TraversalFailure {
                         path: crate::pattern::display_path(&path),
                         message: error.to_string(),
                     });
+                } else {
+                    outcome.record_change(path);
                 }
             }
             continue;
@@ -337,10 +346,8 @@ pub fn fix_profile(
             continue;
         }
 
-        outcome.files_changed += 1;
-        outcome.destinations.push(path.clone());
-
         if dry_run {
+            outcome.record_change(path);
             continue;
         }
 
@@ -349,11 +356,14 @@ pub fn fix_profile(
         let rewritten = apply(&text, &mut edits);
 
         let _stage = crate::observation_span!("fix.test.mutate").entered();
-        if let Err(error) = write_project(root, &root.join(&path), &text, &rewritten) {
+        if let Err(error) = write_project(root, &root.join(&path), Some(&text), &rewritten) {
+            (outcome.inserted, outcome.repaired) = before;
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),
             });
+        } else {
+            outcome.record_change(path);
         }
     }
 
@@ -421,7 +431,6 @@ fn fix_python_file(
                 }
             }
             if rewritten != input {
-                outcome.files_changed += 1;
                 pending = Some(rewritten);
             }
         }
@@ -470,6 +479,7 @@ pub fn fix_todos(
     }
 
     for (path, file_notices) in by_file {
+        let before = (outcome.inserted, outcome.repaired);
         let text = match read_original(root, &root.join(&path), false) {
             Ok(text) => text,
             Err(error) => {
@@ -531,10 +541,8 @@ pub fn fix_todos(
             continue;
         }
 
-        outcome.files_changed += 1;
-        outcome.destinations.push(path.clone());
-
         if dry_run {
+            outcome.record_change(path);
             continue;
         }
 
@@ -543,11 +551,14 @@ pub fn fix_todos(
         let rewritten = apply(&text, &mut edits);
 
         let _stage = crate::observation_span!("fix.todo.mutate").entered();
-        if let Err(error) = write_project(root, &root.join(&path), &text, &rewritten) {
+        if let Err(error) = write_project(root, &root.join(&path), Some(&text), &rewritten) {
+            (outcome.inserted, outcome.repaired) = before;
             findings.push(Finding::TraversalFailure {
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),
             });
+        } else {
+            outcome.record_change(path);
         }
     }
 

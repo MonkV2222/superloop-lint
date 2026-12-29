@@ -54,7 +54,7 @@ pub fn run_fmt(
                 input_start = input_range.start,
                 input_end = input_range.end,
                 elapsed_micros = rejection.elapsed_micros,
-                "markdown rejected"
+                "{}: {}", rejection.path, rejection.cause
             );
         } else {
             tracing::error!(target: "superloop_lint",
@@ -62,7 +62,7 @@ pub fn run_fmt(
                 kind = rejection.kind,
                 cause = rejection.cause,
                 elapsed_micros = rejection.elapsed_micros,
-                "markdown rejected"
+                "{}: {}", rejection.path, rejection.cause
             );
         }
     }

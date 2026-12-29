@@ -40,8 +40,8 @@
 //! was recorded as a rejection: a source that cannot be read, one whose bytes
 //! the parser cannot take as UTF-8, or one the integrity guard refuses. Write
 //! mode exits 0 when it applied its guarded changes with nothing rejected.
-//! Traversal and write failures are command failures, so they exit 1 with empty
-//! stdout.
+//! Discovery and write failures are reported per path. An invalid explicit
+//! file type stops discovery before edits and exits 1 with empty stdout.
 //!
 //! The assemble command takes the same taxonomy as the check, because it is one:
 //! its default mode is the exact-byte freshness comparison of (´rule:lintcontracts:projections´) and
@@ -1032,8 +1032,12 @@ fn refuse_incoherent_write(plan: WriteGuardPlan<'_>, write: bool) -> Result<(), 
         return Ok(());
     }
 
-    for finding in &findings {
-        tracing::error!(finding = %superloop_lint::ReportedFinding::from(finding.clone()).message, "the declared configuration disagrees with the tree");
+    let mut seen = std::collections::BTreeSet::new();
+    for finding in findings {
+        let message = superloop_lint::ReportedFinding::from(finding).message;
+        if seen.insert(message.clone()) {
+            tracing::error!(finding = %message, "{message}");
+        }
     }
 
     policy::mark_refusal(FailureClass::Admission);

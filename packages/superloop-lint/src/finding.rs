@@ -2362,7 +2362,7 @@ impl fmt::Display for Finding {
                 )
             }
             Self::TraversalFailure { path, message } => {
-                write!(formatter, "{path}: traversal failed: {message}")
+                write!(formatter, "{path}: {message}")
             }
             Self::SourceParseFailure { path, message } => {
                 write!(
@@ -2866,7 +2866,7 @@ impl fmt::Display for Finding {
             ),
             Self::UntrackedPath { path } => write!(
                 formatter,
-                "corpus universe: {path}: this path stands in the checkout but is not tracked and no ignore row removes it; track it if intended, or move the stray file outside the checkout"
+                "{path}: this file is not tracked by Git, and no ignore row in .linter/shape.toml covers it. Add it to Git, add an ignore row, or move it out of the checkout."
             ),
             Self::MissingTrackedPath { path } => write!(
                 formatter,
