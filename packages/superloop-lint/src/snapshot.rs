@@ -5348,7 +5348,7 @@ fn unpublished_rows(
 ) -> Result<crate::export::UnpublishedLabels, RegisterDefect> {
     if !superloop_publication_profile::safe_path(path) {
         return Err(RegisterDefect::Path(
-            "path must stay under the repository root".to_owned(),
+            "path must stay under the repository root and must not start with an ASCII letter and a colon".to_owned(),
         ));
     }
     let resolved = crate::observation::destination::read_file(root, &root.join(path))

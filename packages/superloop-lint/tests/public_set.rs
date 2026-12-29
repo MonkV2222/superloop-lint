@@ -144,6 +144,10 @@ fn publication_classification_is_optional_and_complete() {
             MANIFEST.replace(", reason = \"Private declaration.\"", ""),
             "exclusions require a reason",
         ),
+        (
+            MANIFEST.replace(".linter/", "a:b"),
+            "invalid public-set row: a:b starts with a letter and a colon",
+        ),
         (format!("unknown = true\n{MANIFEST}"), "unknown field"),
         (
             MANIFEST.replace("org.superloop-tools.public-set", "org.example.public-set"),
@@ -210,6 +214,7 @@ fn publication_classification_is_optional_and_complete() {
             .to_string()
             .contains("multiply classified tracked file: public/readme.txt")
     );
+    check_drive_prefixes(root.path());
     fs::remove_file(root.path().join("public-set.toml")).expect("remove manifest");
     std::os::unix::fs::symlink("missing.toml", root.path().join("public-set.toml"))
         .expect("dangling manifest");
@@ -220,4 +225,44 @@ fn publication_classification_is_optional_and_complete() {
             .to_string()
             .contains("manifest must be a regular file")
     );
+}
+
+fn check_drive_prefixes(root: &Path) {
+    let excluded = MANIFEST.replace(".linter/", "?:*");
+    fs::write(root.join("public-set.toml"), excluded).expect("exclusion");
+    for name in ["a:b", "Z:old", "1:ok", "notes:old", "public/a:b"] {
+        fs::write(root.join(name), "text").expect("tracked name");
+    }
+    git(root, &["add", "."]);
+    let (_, report) = check(root);
+    let text = report.to_string();
+    assert!(
+        text.contains("a:b starts with a letter and a colon"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Z:old starts with a letter and a colon"),
+        "{text}"
+    );
+    let finding = report["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|row| {
+            row["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("a:b starts"))
+        })
+        .expect("tracked path");
+    assert_eq!(finding["repair"]["kind"], "edit");
+    assert_eq!(
+        finding["repair"]["text"],
+        "Rename the file or directory and update its rules in public-set.toml. Excluding it is not enough."
+    );
+    assert!(!text.contains("dead manifest row: ?:*"));
+    assert!(
+        text.contains("unclassified tracked file: notes:old"),
+        "{text}"
+    );
+    assert!(!text.contains("unsafe tracked path"), "{text}");
 }

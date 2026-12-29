@@ -389,6 +389,11 @@ fn scoped_public_set_refuses_reserved_and_public_paths() {
             "public.readme must be README.md",
         ),
         (
+            "destination = \"README.md\"",
+            "destination = \"C:x\"",
+            "C:x starts with a letter and a colon. Windows reads that as a drive, so a publication could write outside its directory. Choose another name.",
+        ),
+        (
             "licence_code = \"LICENSE-CODE\"",
             "licence_code = \"OTHER-CODE\"",
             "public.licence_code",

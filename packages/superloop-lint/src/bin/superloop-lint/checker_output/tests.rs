@@ -238,6 +238,8 @@ fn build_mode_rejects_aliased_report_and_stamp() {
         .expect_err("aliased report/stamp");
 
     // The failure precedes publication: no report bytes, no stamp.
+    assert!(error.to_string().contains("--write-report"));
+    assert!(error.to_string().contains("--write-stamp"));
     assert!(matches!(error, super::CheckResultError::AliasedOutputs(_)));
     assert!(
         !shared.exists(),

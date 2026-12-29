@@ -152,6 +152,16 @@ pub struct Selection {
     pub problems: Vec<SelectionProblem>,
 }
 
+// The shared selector decides validity. Explain this refusal even on Unix.
+fn drive_prefix_advice(path: &str) -> Option<String> {
+    match path.as_bytes() {
+        [letter, b':', ..] if letter.is_ascii_alphabetic() && !safe_path(path) => Some(format!(
+            "{path} starts with a letter and a colon. Windows reads that as a drive, so a publication could write outside its directory. Choose another name."
+        )),
+        _ => None,
+    }
+}
+
 impl Manifest {
     /// The exact source scope, if this is a scoped publication.
     #[must_use]
@@ -232,6 +242,25 @@ impl Manifest {
         Ok(manifest)
     }
 
+    fn validate_rows(&self) -> Result<(), String> {
+        for (row, excluded, _) in self.rows() {
+            if !safe_path(row.pattern.trim_end_matches('/'))
+                || row.pattern.contains("**")
+                || row.pattern.contains(['[', ']', '\\'])
+                || (excluded && row.reason.trim().is_empty())
+            {
+                if let Some(advice) = drive_prefix_advice(&row.pattern) {
+                    return Err(format!("invalid public-set row: {advice}"));
+                }
+                return Err(format!(
+                    "invalid public-set row: {} (exclusions require a reason)",
+                    row.pattern
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn decode(text: &str) -> Result<Self, String> {
         let manifest: Self = toml::from_str(text).map_err(|error| error.to_string())?;
         if manifest.namespace != "org.superloop-tools.public-set" || manifest.version != [1, 0, 0] {
@@ -260,25 +289,19 @@ impl Manifest {
                 return Err("public-set public.version must be X.Y.Z".into());
             }
         }
-        for (row, excluded, _) in manifest.rows() {
-            if !safe_path(row.pattern.trim_end_matches('/'))
-                || row.pattern.contains("**")
-                || row.pattern.contains(['[', ']', '\\'])
-                || (excluded && row.reason.trim().is_empty())
-            {
-                return Err(format!(
-                    "invalid public-set row: {} (exclusions require a reason)",
-                    row.pattern
-                ));
-            }
+        manifest.validate_rows()?;
+        let public = &manifest.public;
+        let sources = [&public.readme, &public.licence_code, &public.licence_docs];
+        if let Some(advice) = sources
+            .into_iter()
+            .find_map(|path| drive_prefix_advice(path))
+        {
+            return Err(advice);
         }
-        if !safe_path(&manifest.public.readme)
-            || manifest.public.readme.contains(['*', '?'])
-            || !safe_path(&manifest.public.licence_code)
-            || manifest.public.licence_code.contains(['*', '?'])
-            || !safe_path(&manifest.public.licence_docs)
-            || manifest.public.licence_docs.contains(['*', '?'])
-            || manifest.public.licence_code == manifest.public.licence_docs
+        if sources
+            .iter()
+            .any(|path| !safe_path(path) || path.contains(['*', '?']))
+            || public.licence_code == public.licence_docs
         {
             return Err(
                 "public-set requires a relative README source and distinct relative licence_code and licence_docs paths".into(),
@@ -297,6 +320,9 @@ impl Manifest {
                 ]
                 .contains(&path.as_str()))
         {
+            if let Some(advice) = drive_prefix_advice(path) {
+                return Err(advice);
+            }
             return Err("public.unpublished requires a safe relative file path distinct from publication inputs".into());
         }
         if let Some(scope) = &manifest.scope {
@@ -360,7 +386,8 @@ impl Manifest {
                 engine::RelPath::new((*path).clone()).map_or_else(
                     |_| {
                         issues.push((
-                            format!("unsafe tracked path: {path}"),
+                            drive_prefix_advice(path)
+                                .unwrap_or_else(|| format!("unsafe tracked path: {path}")),
                             SelectionProblem::Unsafe,
                         ));
                         None
@@ -572,6 +599,9 @@ impl Scope {
                     .any(|package| input.starts_with(&format!("{package}/")))
                 || !seen.insert(input.as_str())
             {
+                if let Some(advice) = drive_prefix_advice(input) {
+                    return Err(advice);
+                }
                 return Err(format!(
                     "invalid or repeated public-set scope input: {input}"
                 ));
@@ -606,6 +636,11 @@ fn validate_relocations(manifest: &Manifest) -> Result<(), String> {
             || !sources.insert(relocation.source.as_str())
             || !destinations.insert(relocation.destination.as_str())
         {
+            for path in [&relocation.source, &relocation.destination] {
+                if let Some(advice) = drive_prefix_advice(path) {
+                    return Err(advice);
+                }
+            }
             return Err(format!(
                 "invalid public-set relocation: {} -> {}",
                 relocation.source, relocation.destination

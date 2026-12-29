@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.40.0
+
+### What may newly fail
+
+- With `public-set.toml`, `check` now refuses tracked names and rule patterns beginning with an ASCII letter and a colon, even on Linux. On Windows, a name like `a:b` can put a file outside the output directory. Rename the file or directory at the root and update its rules. Excluding it still leaves it in the index. Names like `notes:old` and `dir/a:b` still work.
+- Even without `public-set.toml`, commands other than `fmt` exit 1 if `unpublished` in `.linter/owners.toml` or a `path_class` in the register it names starts with an ASCII letter and a colon. Rename the register and update its path, or change the class that begins that way.
+- For library callers, `superloop-publication-profile` now returns `false` from `safe_path` and `None` from `classify_one` and `excluded_class` for `a:b`.
+
+### What reads differently
+
+- If `--write-report` or `--write-stamp` is empty, the error now names the option that needs a file name. Neither file changes on refusal.
+- If both paths name the same output, the error now names the options you used, `--write-report` and `--write-stamp`.
+
+### Replacing a report
+
+The six shared crates move from 0.24.0 to 0.35.0. On Windows, replacing a `--write-report` file that another program has open should now work if that program allows deletion. The checker should also refuse `C:out` and the absolute path of the same file as a report and stamp pair. We have not tried either change on Windows.
+
 ## 0.39.0
 
 ### Restore missing inputs before checking or updating lists

@@ -680,13 +680,13 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "superloop-byte-match"
-version = "0.24.0"
-source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=592b746db626348153f69a2501c2b1f3b3742ace#592b746db626348153f69a2501c2b1f3b3742ace"
+version = "0.35.0"
+source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=9321359405bfa48f264eca9e3002be153b3422dd#9321359405bfa48f264eca9e3002be153b3422dd"
 
 [[package]]
 name = "superloop-file-publication"
-version = "0.24.0"
-source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=592b746db626348153f69a2501c2b1f3b3742ace#592b746db626348153f69a2501c2b1f3b3742ace"
+version = "0.35.0"
+source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=9321359405bfa48f264eca9e3002be153b3422dd#9321359405bfa48f264eca9e3002be153b3422dd"
 dependencies = [
  "tempfile",
  "thiserror",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "superloop-lint"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "clap",
  "nix",
@@ -722,8 +722,8 @@ dependencies = [
 
 [[package]]
 name = "superloop-machine-output"
-version = "0.24.0"
-source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=592b746db626348153f69a2501c2b1f3b3742ace#592b746db626348153f69a2501c2b1f3b3742ace"
+version = "0.35.0"
+source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=9321359405bfa48f264eca9e3002be153b3422dd#9321359405bfa48f264eca9e3002be153b3422dd"
 dependencies = [
  "clap",
  "serde",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "superloop-publication-profile"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "serde",
  "superloop-publication-selection",
@@ -745,18 +745,18 @@ dependencies = [
 
 [[package]]
 name = "superloop-publication-selection"
-version = "0.24.0"
-source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=592b746db626348153f69a2501c2b1f3b3742ace#592b746db626348153f69a2501c2b1f3b3742ace"
+version = "0.35.0"
+source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=9321359405bfa48f264eca9e3002be153b3422dd#9321359405bfa48f264eca9e3002be153b3422dd"
 
 [[package]]
 name = "superloop-source-identity"
-version = "0.24.0"
-source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=592b746db626348153f69a2501c2b1f3b3742ace#592b746db626348153f69a2501c2b1f3b3742ace"
+version = "0.35.0"
+source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=9321359405bfa48f264eca9e3002be153b3422dd#9321359405bfa48f264eca9e3002be153b3422dd"
 
 [[package]]
 name = "superloop-test-support"
-version = "0.24.0"
-source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=592b746db626348153f69a2501c2b1f3b3742ace#592b746db626348153f69a2501c2b1f3b3742ace"
+version = "0.35.0"
+source = "git+https://github.com/coraxloop/superloop-tools-shared?rev=9321359405bfa48f264eca9e3002be153b3422dd#9321359405bfa48f264eca9e3002be153b3422dd"
 dependencies = [
  "tempfile",
 ]

@@ -427,9 +427,12 @@ impl Finding {
                     }
                     Some(SelectionProblem::Manifest) => "include the package manifest",
                     Some(SelectionProblem::Readme) => "exclude the root README.md with a reason",
-                    Some(SelectionProblem::Unsafe | SelectionProblem::Other) | None => {
-                        return Repair::None;
+                    Some(SelectionProblem::Unsafe) => {
+                        return Repair::edit(
+                            "Rename the file or directory and update its rules in public-set.toml. Excluding it is not enough.",
+                        );
                     }
+                    Some(SelectionProblem::Other) | None => return Repair::None,
                 };
                 Repair::edit(format!("In public-set.toml, {edit}."))
             }

@@ -2849,6 +2849,10 @@ fn unpublished_register_defects_name_the_authored_file() {
     let root = complete();
     let owners_path = root.path().join(DIRECTORY).join(OWNERS_FILE);
     let owners = std::fs::read_to_string(&owners_path).expect("owners");
+    std::fs::write(&owners_path, format!("{owners}\nunpublished = 'a:b'\n")).expect("register");
+    assert!(refusals(&root).iter().any(|issue| {
+        issue.to_string().contains("unpublished register \"a:b\": path must stay under the repository root and must not start with an ASCII letter and a colon")
+    }));
     std::fs::write(
         &owners_path,
         format!("{owners}\nunpublished = 'docs/public/unpublished-labels.toml'\n"),
@@ -2878,7 +2882,13 @@ fn unpublished_register_defects_name_the_authored_file() {
         ),
         "{malformed:?}"
     );
-    std::fs::write(root.path().join("docs/public/unpublished-labels.toml"), "namespace = \"class.linter.unpublished-labels\"\nversion = [1, 0, 0]\n[[labels]]\nlabel = \"def:fixture:withheld\"\nowner = \"OPAQUE\"\npath_class = \"private/\"\n").expect("unregistered register row");
+    let register = root.path().join("docs/public/unpublished-labels.toml");
+    let rows = "namespace = \"class.linter.unpublished-labels\"\nversion = [1, 0, 0]\n[[labels]]\nlabel = \"def:fixture:withheld\"\nowner = \"OPAQUE\"\npath_class = \"private/\"\n";
+    std::fs::write(&register, rows.replace("private/", "a:b")).expect("path class");
+    assert!(refusals(&root).iter().any(|issue| {
+        issue.to_string().contains("path_class \"a:b\" must stay under the repository root and must not start with an ASCII letter and a colon")
+    }));
+    std::fs::write(register, rows).expect("unregistered register row");
     let unregistered = refusals(&root)
         .iter()
         .map(ToString::to_string)

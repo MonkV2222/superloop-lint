@@ -467,6 +467,21 @@ enum Profile {
     Todo,
 }
 
+fn parse_args() -> Result<Args, Box<output::EarlyExit>> {
+    let args = output::parse_args_from::<Args, _, _>(std::env::args_os()).map_err(Box::new)?;
+    if let Some(option) =
+        output_pair(&args.command).and_then(checker_output::CheckOutputArgs::empty_option)
+    {
+        let mut record = output::ControlPlaneRecord::usage_error(COMMAND, "invalid_value");
+        record.message = format!("The path for {option} is empty. Supply a file name.");
+        return Err(Box::new(output::EarlyExit::new(
+            record,
+            output::ExitClass::Usage,
+        )));
+    }
+    Ok(args)
+}
+
 fn main() -> ExitCode {
     let started = Instant::now();
     let scope = policy::install_observation_tracing(started);
@@ -483,8 +498,7 @@ fn main() -> ExitCode {
             superloop_lint::observation::apply_attribution(&observation_span, Attribution::clear());
             let _observation_guard = observation_span.clone().entered();
             {
-                let parsed =
-                    output::parse_args_from::<Args, _, _>(std::env::args_os()).map_err(Box::new);
+                let parsed = parse_args();
                 if parsed
                     .as_ref()
                     .is_err_and(|exit| exit.exit == output::ExitClass::Usage)

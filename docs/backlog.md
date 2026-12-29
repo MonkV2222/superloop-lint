@@ -6,7 +6,7 @@ Requests guide work on interoperability, publishing and authoring conventions. W
 
 ## Planned work
 
-### 0.40.0 · Independent work goes on (M, 28 December)
+### 0.41.0 · Independent work goes on (M, 28 December)
 
 **Need.** One failed directory can suppress unrelated publications, comparisons and edits.
 
@@ -14,11 +14,13 @@ Requests guide work on interoperability, publishing and authoring conventions. W
 
 **Done when.** A command names a failed input even when the work you asked for succeeded. A mixed judgment fails visibly. A required read failure leaves the prior registry untouched.
 
-### Upgrade the shared crates separately (S, 28 December)
+### Escape terminal controls in JSON (S, 28 December)
 
-**Change.** Move the six pins and lock entries together after auditing root paths and selection rules beginning with an ASCII letter and colon. Escape U+007F through U+009F in the shared JSON writer so a terminal cannot interpret quoted text as control characters. Document migration, empty-path refusal and publication behavior.
+**Need.** A terminal can interpret U+007F through U+009F inside quoted text. Reports and standard output must escape these characters alike.
 
-**Done when.** The pinned build passes selection and publication tests, including a rejected a:b and an accepted dir/a:b. Verify the staging and rename behavior on supported systems.
+**Change.** Ask `superloop-machine-output` to escape these characters in results and standard error records, including panic retries, and expose the same encoder for local use. Use it in `output_policy::publication_json` for reports and in `control.rs` for `burn`, which writes its own result.
+
+**Done when.** Reports, `burn` and other results on standard output use one encoder. Both streams escape the range and parsed strings retain their values.
 
 ### Ask what decides each location (M, 27 December)
 

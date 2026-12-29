@@ -7781,6 +7781,26 @@ fn incomplete_and_writing_output_pairs_are_usage_errors() {
         .output()
         .expect("lone stamp");
     assert_eq!(single.status.code(), Some(2));
+    for (report_path, stamp_path, option) in [
+        (std::path::Path::new(""), stamp.as_path(), "--write-report"),
+        (report.as_path(), std::path::Path::new(""), "--write-stamp"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+            .arg("check")
+            .arg("--write-report")
+            .arg(report_path)
+            .arg("--write-stamp")
+            .arg(stamp_path)
+            .output()
+            .expect("empty output path");
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("The path for {option} is empty.")),
+            "{stderr}"
+        );
+        assert!(!report.exists() && !stamp.exists());
+    }
     for args in [
         vec!["project", "--write"],
         vec!["fmt"],

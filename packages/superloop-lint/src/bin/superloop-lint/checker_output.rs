@@ -175,12 +175,29 @@ pub fn touch_stamp(path: &std::path::Path) -> io::Result<()> {
 #[derive(clap::Args, Debug)]
 pub struct CheckOutputArgs {
     /// Build mode: write the JSON result to this explicit report file.
-    #[arg(long = "write-report", value_name = "FILE", requires = "stamp")]
+    #[arg(long = "write-report", value_name = "FILE", requires = "stamp", value_parser = output_path())]
     pub report: Option<std::path::PathBuf>,
 
     /// Build mode: touch this success stamp after publishing the report.
-    #[arg(long = "write-stamp", value_name = "FILE", requires = "report")]
+    #[arg(long = "write-stamp", value_name = "FILE", requires = "report", value_parser = output_path())]
     pub stamp: Option<std::path::PathBuf>,
+}
+
+// Keep empty values until admission so the usage record can name the option.
+fn output_path() -> impl clap::builder::TypedValueParser<Value = std::path::PathBuf> {
+    use clap::builder::TypedValueParser as _;
+    clap::builder::OsStringValueParser::new().map(std::path::PathBuf::from)
+}
+
+impl CheckOutputArgs {
+    pub fn empty_option(&self) -> Option<&'static str> {
+        [
+            ("--write-report", self.report.as_ref()),
+            ("--write-stamp", self.stamp.as_ref()),
+        ]
+        .into_iter()
+        .find_map(|(name, path)| path?.as_os_str().is_empty().then_some(name))
+    }
 }
 
 /// Failure publishing a check result through [`finish_check_command`].
@@ -217,13 +234,12 @@ fn validate_outputs(
     report: &std::path::Path,
     stamp: &std::path::Path,
 ) -> Result<(), CheckResultError> {
-    publication::ensure_distinct_outputs(&[("--report", report), ("--stamp", stamp)]).map_err(
-        |error| match error {
-            publication::OutputValidationError::AliasedOutputs(alias) => alias.into(),
-            publication::OutputValidationError::WorkingDirectory(source) => source.into(),
-            other => CheckResultError::Io(io::Error::other(other)),
-        },
-    )
+    let outputs = [("--write-report", report), ("--write-stamp", stamp)];
+    publication::ensure_distinct_outputs(&outputs).map_err(|error| match error {
+        publication::OutputValidationError::AliasedOutputs(alias) => alias.into(),
+        publication::OutputValidationError::WorkingDirectory(source) => source.into(),
+        other => CheckResultError::Io(io::Error::other(other)),
+    })
 }
 
 /// Publish a successful check result under the active output mode.

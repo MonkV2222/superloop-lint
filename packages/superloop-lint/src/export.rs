@@ -72,9 +72,14 @@ impl UnpublishedLabels {
         }
         let mut seen = BTreeSet::new();
         for row in &document.labels {
+            if !superloop_publication_profile::safe_path(row.path_class.trim_end_matches('/')) {
+                return Err(format!(
+                    "path_class {:?} must stay under the repository root and must not start with an ASCII letter and a colon",
+                    row.path_class
+                ));
+            }
             if Label::parse(&row.label).is_none()
                 || crate::label::Prefix::parse(&row.owner).is_none()
-                || !superloop_publication_profile::safe_path(row.path_class.trim_end_matches('/'))
                 || !seen.insert((&row.owner, &row.label))
             {
                 return Err(format!(

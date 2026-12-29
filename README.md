@@ -8,7 +8,7 @@ Found a security fault? [Read this first](SECURITY.md).
 
 The [packages](packages/) include the linter, its `superloop-publication-profile` library and the adopted `pulldown-cmark-to-cmark` writer.
 
-`Cargo.toml` pins six shared crates to the public `superloop-tools-shared` v0.24.0 release commit `592b746db626348153f69a2501c2b1f3b3742ace`. This includes the dev-only `superloop-test-support` crate.
+`Cargo.toml` pins six shared crates to the public `superloop-tools-shared` v0.35.0 release commit `9321359405bfa48f264eca9e3002be153b3422dd`. This includes the dev-only `superloop-test-support` crate.
 
 Follow the [backlog](docs/backlog.md) for planned releases and decisions on requests.
 
