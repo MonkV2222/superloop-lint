@@ -2929,7 +2929,26 @@ fn a_file_size_limit_keeps_the_original_bytes() {
                 .to_string_lossy()
                 .starts_with(".publication-staged-"))
     );
-    let original = "## Hi\nText.\n".repeat(42);
+    // sh implementations use either 512 or 1024 bytes per ulimit -f unit.
+    // Measure the limit with the same shell so the old text still fits while
+    // the formatted text crosses the boundary and has to be rolled back.
+    Command::new("sh")
+        .current_dir(root.path())
+        .args([
+            "-c",
+            r#"trap "" XFSZ; ulimit -f 1 || exit 2; printf "%01025d" 0 > limit-probe"#,
+        ])
+        .output()
+        .expect("measure shell file limit");
+    let rows = match fs::metadata(root.path().join("limit-probe"))
+        .expect("limited output")
+        .len()
+    {
+        512 => 42,
+        1024 => 84,
+        size => panic!("unexpected shell limit of {size} bytes"),
+    };
+    let original = "## Hi\nText.\n".repeat(rows);
     write(root.path(), "note.md", &original);
     let result = run_limited("1", &["fmt", "note.md"]);
     assert_eq!(result.status.code(), Some(3));
