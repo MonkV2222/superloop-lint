@@ -25,3 +25,5 @@ Transformations:
 9. Compared the copied package paths at tools development commit `322cadca1bdb75fa55bc7880e03ba2f67c7abd84` and release merge `d9019fc18f314b312827057cbd48a62511eda829`; the diff was empty.
 
 The dependency resolution, compiler and Python runtime used at each gate are recorded in its output and lockfile. No tools history was rewritten.
+
+**31 December 2026.** Since 0.43.0 each fresh checkout generates its own ignored `Cargo.lock`. The overlay policy stays empty. Keep the generated lock alongside the log for each build. Two builds of one commit can select different versions.

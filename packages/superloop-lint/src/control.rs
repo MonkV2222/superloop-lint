@@ -1605,8 +1605,7 @@ fn rows_of(rows: &Rows) -> Vec<Row> {
 
 /// The ceiling a list declares for each identity.
 fn registered_of(rows: Option<&Rows>) -> BTreeMap<Identity, u64> {
-    rows.map(rows_of)
-        .unwrap_or_default()
+    rows.map_or_default(rows_of)
         .into_iter()
         .map(|row| {
             let maximum = row.ceiling();
@@ -2208,7 +2207,7 @@ pub fn maintain_generated_with_plan(
             "owner": pair.owner, "policy": pair.policy, "family": pair.family,
             "coverage": if observation.complete { "complete" } else if observation.failed { "evaluation_failed" } else { "unavailable" },
             "reasons": observation.explanations,
-            "state": declared.lists.get(pair).map(rows_of).unwrap_or_default(),
+            "state": declared.lists.get(pair).map_or_default(rows_of),
             "anomalies": anomalies,
             "unchanged_total": equal.len(),
             "equal": equal, "growth": growth, "shrink": shrink, "stale": stale,
@@ -2217,7 +2216,7 @@ pub fn maintain_generated_with_plan(
     }
     let untolerable: Vec<_> = check_report
         .as_ref()
-        .map(|report: &CheckReport| {
+        .map_or_default(|report: &CheckReport| {
             report
                 .findings
                 .iter()
@@ -2252,8 +2251,7 @@ pub fn maintain_generated_with_plan(
                 })
                 .cloned()
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     failures += untolerable.len();
     if !untolerable.is_empty() {
         repairs.push(crate::Repair::edit(

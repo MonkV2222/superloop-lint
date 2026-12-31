@@ -546,16 +546,12 @@ pub fn analyze_claims(
             }
             Standing::Defective(defect) => {
                 analysis.defective += 1;
-                let mut labels: Vec<Label> = asset
-                    .test()
-                    .doc()
-                    .map(|doc| {
-                        claim_occurrences(doc)
-                            .into_iter()
-                            .map(|(_, label, _)| label)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let mut labels: Vec<Label> = asset.test().doc().map_or_default(|doc| {
+                    claim_occurrences(doc)
+                        .into_iter()
+                        .map(|(_, label, _)| label)
+                        .collect()
+                });
                 labels.sort();
                 labels.dedup();
                 findings.push(Finding::DefectiveClaimLine {

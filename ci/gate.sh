@@ -47,13 +47,26 @@ echo "CGROUP-START name=round scope=$CG $R0"
 rustc -Vv
 cargo -V
 python3 --version
+cargo deny --version || exit 1
+[ -f deny.toml ] || { echo "Missing deny.toml" >&2; exit 1; }
+cargo generate-lockfile || exit 1
+cargo deny --locked --workspace check advisories sources || exit 1
+cargo metadata --locked --no-deps --format-version 1 | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+reasons = (data["metadata"] or {}).get("admissions", {})
+names = {d["name"] for p in data["packages"] for d in p["dependencies"]
+         if (d["source"] or "").startswith(("registry+", "sparse+"))}
+bad = sorted(n for n in names if not reasons.get(n, "").strip()) + sorted(set(reasons) - names)
+sys.exit("Missing or unused dependency reasons in [workspace.metadata.admissions] of Cargo.toml: " + ", ".join(bad) if bad else None)' || exit 1
+git grep -n '^[[:space:]]*[^#[:space:]].*# HOLD ' -- '*Cargo.toml'; [ "$?" -le 1 ] || exit 1
 battery fmt cargo fmt --all -- --check
 battery clippy cargo clippy --locked --workspace --all-targets -- -D warnings
 battery doc env RUSTDOCFLAGS=-Dwarnings cargo doc --locked --workspace --no-deps
 battery tests cargo test --locked --workspace --no-fail-fast --profile gate
 battery build cargo build --locked --release -p superloop-lint
 LINTER="$CARGO_TARGET_DIR/release/superloop-lint"
-if [ -x "$LINTER" ]; then
+if [[ "$RESULTS" == *" build=0" ]] && [ -x "$LINTER" ]; then
   battery self-check "$LINTER" check --root .
   mapfile -d '' MARKDOWN < <(git ls-files -z '*.md')
   battery self-fmt "$LINTER" fmt --check "${MARKDOWN[@]}"

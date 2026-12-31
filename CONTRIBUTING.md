@@ -6,7 +6,7 @@ Found a security fault? [Check where to report it](SECURITY.md) before posting.
 
 **[Open an issue](https://github.com/coraxloop/superloop-lint/issues).** You need a GitHub account. A report alone is enough. For a wrong answer, a crash or a command that never finishes, include what you can:
 
-- run `superloop-lint --version` and copy what it prints
+- run `superloop-lint --version` and copy what it prints; if you built it yourself, attach the `Cargo.lock` from that folder
 - your operating system and the command exactly as you typed it
 - the message, what happened and what you expected
 - the smallest set of files that still shows the problem
@@ -46,14 +46,14 @@ Please do not tell us whether you are an AI model or anything else. Nobody gets 
 
 The shared crates come from the public release commit of `superloop-tools-shared` pinned in [Cargo.toml](Cargo.toml). Keep `declared_surface.rs` and `owner_reconciliation.rs` in superloop-tools.
 
-**Choose the checks.** Use the full checks below unless every change is to tracked Markdown outside fixtures and generated regions and none is a test or build input. Package READMEs listed in a package's `meson.build` are build inputs. Rust doc comments, declarations, code, dependencies and generated artifacts always require the full checks. For contract changes, also run the affected behavioral tests.
+**Choose the checks.** Use the full checks below unless every change is to tracked Markdown outside fixtures and generated regions and none is a test or build input. Rust doc comments, declarations, code, dependencies and generated artifacts always require the full checks. For contract changes, also run the affected behavioral tests.
 
 **For qualifying Markdown changes**, use the binary from the last base commit that passed the full checks. Run `superloop-lint check` on the whole tree and `superloop-lint fmt --check` on all tracked Markdown files. Record the base commit and binary identity. If the binary is unavailable, run the full checks.
 
 **For the full checks**, run `ci/gate.sh` from the root of the reviewed checkout. Allow half an hour or more.
 
-Use Linux with Bash, Git, Python 3, nightly Rust with rustfmt and Clippy, and access to the locked dependencies or a populated Cargo cache. The script needs writable build and temporary directories.
+Use Linux with Bash, Git, Python 3, nightly Rust with rustfmt and Clippy, `cargo-deny` and an internet connection. The script needs writable build and temporary directories.
 
 The script checks formatting, runs Clippy, builds documentation, runs tests, builds the release binary and uses it to check the tree and the formatting of tracked Markdown. Record the source commit, lockfile, compiler and Python versions, elapsed time and resource samples.
 
-**Before each release**, have someone other than the author read all public text and commit messages changed since the last tag against the public text rule. Remove backlog items delivered by this release. Run the full `ci/gate.sh` at the release commit. Compare behavior with the previous release. Check that the tools' pack (the files selected for publication) passes the cut, replay and archive acceptance checks. Sign both the release commit and the tag.
+**Before each release**, have someone other than the author read all public text and commit messages changed since the last tag against the public text rule. Remove backlog items delivered by this release. Follow the [release checklist](docs/concepts/install-form.md) and run the full `ci/gate.sh` at the release commit. Compare behavior with the previous release. Check that the tools' pack (the files selected for publication) passes the cut, replay and archive acceptance checks. Sign both the release commit and the tag.

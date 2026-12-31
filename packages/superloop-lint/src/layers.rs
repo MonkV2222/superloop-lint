@@ -131,8 +131,7 @@ impl Reach {
     pub fn declared(&self, citing: &Owner) -> BTreeSet<&Owner> {
         self.edges
             .get(citing)
-            .map(|set| set.iter().collect())
-            .unwrap_or_default()
+            .map_or_default(|set| set.iter().collect())
     }
 
     /// Everything one corpus may cite, written out.

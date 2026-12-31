@@ -1,10 +1,12 @@
-This package imports the writer source from a maintained downstream fork of [Byron's `pulldown-cmark-to-cmark`][upstream] 23.0.1, adapted for the tools workspace's Markdown formatter.
+We keep a local copy of [pulldown-cmark-to-cmark][upstream] 23.0.1 at commit `8e153a295d2d5c1fc7e092c1129b72e8e0f305bc` under Apache-2.0. The formatter needs the spelling and validation changes below.
+
+On 31 December 2026 we compared this copy with upstream 23.0.3. We kept our footnote handling because the writer already receives the complete footnote context. We left out upstream’s error chaining pending separate review.
 
 Upstream describes its library this way:
 
 > A utility library which translates [`Event`][pdcm-event] back to markdown. It's the prerequisite for writing markdown filters which can work as [mdbook-preprocessors][mdbook-prep].
 
-This copy differs from upstream as follows; the `divergences` list in ``packages/pulldown-cmark-to-cmark/meson.build`` is the complete record:
+The local changes are listed below.
 
 - It uses the workspace edition and Rust version.
 - It follows workspace lints, with source changes they require.
@@ -22,11 +24,11 @@ The serializer receives the parser flags explicitly; it rejects invalid event st
 
 The upstream [`stupicat` example][sc-example] and [API documentation][api] describe the original library.
 
-This package is built in the tools Cargo workspace and released with that workspace under its `pulldown-cmark-to-cmark` release group.
+This package is built in the linter workspace and released with that workspace under its `pulldown-cmark-to-cmark` release group.
 
 ### Supported Rust Versions · `sec:packagespulldowncmarktocmarkreadmemd:supported-rust-versions`
 
-This adopted package uses the workspace Rust version and edition. Its release group remains independent at tier 1.
+This adopted package uses the workspace edition and Rust version. Its release group remains independent at tier 1.
 
 ### Friends of the upstream project · `sec:packagespulldowncmarktocmarkreadmemd:friends-of-this-project`
 

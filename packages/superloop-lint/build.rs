@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tag = std::env::var("SUPERLOOP_LINT_RELEASE_TAG")
         .ok()
         .filter(|value| !value.is_empty());
-    // This repository commits its lockfile and has no private publication manifest.
+    // Git ignores the generated root lockfile. No tracked overlay is allowed.
     let policy = superloop_source_identity::OverlayPolicy::new(&[], &[])?;
     let identity =
         superloop_source_identity::observe(root, public.as_deref(), tag.as_deref(), policy)

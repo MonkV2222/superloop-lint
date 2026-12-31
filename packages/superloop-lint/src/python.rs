@@ -742,7 +742,7 @@ fn plan_repair(
     let previous = &source[..insert_at.saturating_sub(1)];
     let content_start = previous.rfind(['\r', '\n']).map_or(0, |at| at + 1);
     let content_line = source[content_start..insert_at].trim();
-    let final_line = doc.lines.last().map(String::as_str).unwrap_or_default();
+    let final_line = doc.lines.last().map_or_default(String::as_str);
     if !crate::profile::misplaced_labels_in_lines(&doc.lines).is_empty() {
         return Err("an earlier test label would remain misplaced".to_owned());
     }

@@ -1620,15 +1620,12 @@ mod tests {
 
     /// The finding codes a report carries, in the order it carries them.
     fn codes(json: &Value) -> Vec<String> {
-        json["findings"]
-            .as_array()
-            .map(|findings| {
-                findings
-                    .iter()
-                    .filter_map(|finding| finding["code"].as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
+        json["findings"].as_array().map_or_default(|findings| {
+            findings
+                .iter()
+                .filter_map(|finding| finding["code"].as_str().map(str::to_owned))
+                .collect()
+        })
     }
 
     /// A declaration that activates no pair raises one warning saying so and

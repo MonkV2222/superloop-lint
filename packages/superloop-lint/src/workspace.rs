@@ -99,15 +99,13 @@ pub fn prefix_for_crate(namespace: &str, name: &str) -> Option<Prefix> {
 /// binary knows.
 #[must_use]
 pub fn pending_packages(names: Option<&OwnerNames>) -> Vec<Package> {
-    names
-        .map(|names| {
-            names
-                .unbuilt()
-                .iter()
-                .map(|entry| Package::new(entry.crate_name(), entry.directory()))
-                .collect()
-        })
-        .unwrap_or_default()
+    names.map_or_default(|names| {
+        names
+            .unbuilt()
+            .iter()
+            .map(|entry| Package::new(entry.crate_name(), entry.directory()))
+            .collect()
+    })
 }
 
 #[cfg(test)]

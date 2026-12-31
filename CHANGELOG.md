@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.43.0
+
+### What may change for you
+
+- You need Rust and Cargo 1.100 or later to build the linter.
+- Each fresh checkout selects compatible registry versions at least seven days old. Keep the `Cargo.lock` that Cargo writes with your build.
+- The full checks now need `cargo-deny` and internet access to check sources and advisories before compilation.
+- The package Meson files are gone. Use the [Cargo instructions](README.md#build-and-install-a-release).
+
 ## 0.42.0
 
 ### What may change for you

@@ -8,33 +8,41 @@ Found a security fault? [Read this first](SECURITY.md).
 
 The [packages](packages/) include the linter, its `superloop-publication-profile` library and the adopted `pulldown-cmark-to-cmark` writer.
 
-`Cargo.toml` pins six shared crates to the public `superloop-tools-shared` v0.35.0 release commit `9321359405bfa48f264eca9e3002be153b3422dd`. This includes the dev-only `superloop-test-support` crate.
-
 Follow the [backlog](docs/backlog.md) for planned releases and decisions on requests.
 
 ## Build and install a release
 
-For either route, select `vX.Y.Z`, verify the tag and its commit signatures with the Corax Loop public signing subkey, and check that the tag names the package version and a clean `HEAD`; retain the resolved commit. (`[TOOLS-rule:deployment:tag-before-install]`) (`[TOOLS-verif:deployment:tag-provenance]`)
+Choose a [release](CHANGELOG.md) from 0.43.0 onward and replace `vX.Y.Z` with its tag. For older releases, use the README in that release.
 
-For a plain Cargo build, start in a clean checkout of that tag and run:
+You'll need Git, Rust with Cargo 1.100 or later and internet access. Use Bash, or Git Bash on Windows.
 
 ```sh
-SUPERLOOP_LINT_RELEASE_TAG=vX.Y.Z cargo build -p superloop-lint --release --locked
+git clone --branch vX.Y.Z https://github.com/coraxloop/superloop-lint.git
+cd superloop-lint
 ```
 
-`--release` selects optimization; `SUPERLOOP_LINT_RELEASE_TAG` makes the program report a release identity, while a build without it reports a development identity. Run the resulting program with `--version`, read its JSON on stderr, and stop if its release state, tag, repository or commit disagrees with the verified source. (`[TOOLS-spec:output:linter-build-identity]`)
+Git may say the tag “is not a commit” and that you are in “detached HEAD” state. Both messages are normal here.
 
-The first build fetches the shared crates from the public `superloop-tools-shared` Git repository and registry crates; `--locked` does not mean offline. To use a cache, run `cargo fetch --locked` on a connected machine into the chosen Cargo home, retain its Git and registry inputs, then build with `CARGO_NET_OFFLINE=true` in that Cargo home.
+With rustup, this checkout selects nightly Rust. To use stable Rust, use `cargo +stable` in place of `cargo` below.
 
-If you manage installations with [superloop-tools](https://github.com/coraxloop/superloop-tools), build the verified tag separately for each place the program runs. Use each machine's own tools and installation directory. Check `--version` as above. In the tools' 14-key build record, set `repository` to `superloop-lint` and record the binary digest, source commit, toolchain, execution environment and destination.
+The build downloads and runs code from about 120 packages. From this folder, Cargo selects the newest compatible registry versions published at least seven days ago. We haven’t tested the selection Cargo makes for you. We recommend two checks before you build.
 
-Check the recorded digest against the binary and the source against the verified tag. Resolve the tag again immediately before installation. Install `superloop-lint` and keep `superloop-lint-vX.Y.Z` with its record. Programs that use this installation read the record and the tagged copy. (`[TOOLS-rule:buildcontracts:build-provenance]`) (`[TOOLS-rule:deployment:host-builds-from-tags]`) (`[TOOLS-rule:buildcontracts:installation]`)
+1. Install GnuPG if `gpg` is missing. Save the [public key](https://github.com/coraxloop.gpg) outside this folder and run `gpg --import` followed by its path. Run `git verify-tag vX.Y.Z` and `git verify-commit HEAD`. Both must say “Good signature” and name the signing key `53DDCF52941F2C6C63257E72E26F67AAF838ACCD`. A warning that the key is uncertified is normal if you haven’t marked it as trusted. The primary fingerprint differs because we sign with a subkey.
+2. Get `cargo-deny` from your distribution or run `cargo install --locked cargo-deny`. Run `cargo generate-lockfile` and then `cargo deny --locked --workspace check advisories sources`. Stop if either check fails.
 
-See [Standalone linter installation](docs/concepts/install-form.md) for the design and planned root build.
+```sh
+SUPERLOOP_LINT_RELEASE_TAG=vX.Y.Z cargo build --release -p superloop-lint
+```
 
-See [For maintainers](CONTRIBUTING.md#for-maintainers) for the checks required for changes and releases and where to find the rules cited here.
+Run `target/release/superloop-lint --version` and check the tag and commit printed on standard error. Copy the program to a folder on your `PATH`. On Windows its name ends in `.exe`.
 
-Before each release and after changes to dependencies, platform code or file access, check that the linter library and binaries compile for Windows. With the target installed, run `cargo check --locked --target x86_64-pc-windows-msvc -p superloop-lint --lib --bins`. On Linux with nightly Rust and its matching `rust-src` component, you can instead run `cargo check --locked -Zbuild-std=std,panic_abort --target x86_64-pc-windows-msvc -p superloop-lint --lib --bins`. Record compilation separately from running the program on Windows.
+Keep `Cargo.lock` from this folder with your build. For a fresh selection, repeat the second check. If Cargo refused to build, delete `Cargo.lock` before trying again. Avoid `cargo install --git` because it skips this checkout’s settings.
+
+If an old release stops building, try the newest release. [Report the failure](CONTRIBUTING.md) with the command, its output and the `Cargo.lock` it wrote. For releases and installations for others, follow the [release checklist](docs/concepts/install-form.md).
+
+See [For maintainers](CONTRIBUTING.md#for-maintainers) for the checks required for changes and releases.
+
+Before each release and after changes to dependencies, platform code or file access, check that the linter library and binaries compile for Windows. Run this check after `ci/gate.sh` in the same checkout. With the target installed, run `cargo check --locked --target x86_64-pc-windows-msvc -p superloop-lint --lib --bins`. On Linux with nightly Rust and its matching `rust-src` component, you can instead run `cargo check --locked -Zbuild-std=std,panic_abort --target x86_64-pc-windows-msvc -p superloop-lint --lib --bins`. Record compilation separately from running the program on Windows.
 
 See `EXTRACTION.md` for source provenance and transformations.
 

@@ -90,8 +90,7 @@ pub fn scan_retired_text(
         }
         RetiredFamily::DivisionName => declared
             .literals()
-            .map(|literals| literals.scan_text(base, text))
-            .unwrap_or_default(),
+            .map_or_default(|literals| literals.scan_text(base, text)),
     }
 }
 
@@ -126,8 +125,7 @@ pub fn scan_retired_markdown(
         }
         RetiredFamily::DivisionName => declared
             .literals()
-            .map(|literals| literals.scan_markdown(source))
-            .unwrap_or_default(),
+            .map_or_default(|literals| literals.scan_markdown(source)),
     }
 }
 

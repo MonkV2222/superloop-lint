@@ -6,6 +6,10 @@ Requests guide work on interoperability, publishing and authoring conventions. W
 
 ## Planned work
 
+### Identify the dependencies of a build (M, 31 December)
+
+Two builds of one commit can select different dependencies. Consider including the digest of `Cargo.lock` in `--version`. Agree on the change with the owners of the shared build identity and its readers first.
+
 ### Count unread tests only when the files are known (S, 31 December)
 
 **Need.** When an owner’s only selected Python test file is missing, `check` reports its absence and says no Python test file was selected. In `as-written`, a closed folder can leave a false count for a Python example or a group of files.
@@ -92,9 +96,9 @@ Apply the index exception for the library root to the library target, not to the
 
 ### Verify release archives and extracted trees (M, 25 December)
 
-**Need.** Archive evidence has stopped at burn_evidence since 0.32.0 and extracted acceptance needs Meson.
+**Need.** Archive evidence has stopped at burn_evidence since 0.32.0.
 
-**Change.** Reproduce and repair evidence collection in release work, then run acceptance with Meson. Keep required release checks in force.
+**Change.** Reproduce and repair evidence collection in release work, then run acceptance on the extracted tree. Keep required release checks in force.
 
 **Done when.** The same release passes cut, replay, archive and extracted acceptance.
 

@@ -1156,21 +1156,18 @@ fn implementation_pins(
 
     let key = (declaration.package(), trait_name.as_str(), member.as_str());
 
-    implementations
-        .get(&key)
-        .map(|supplied| {
-            supplied
-                .iter()
-                .filter_map(|(type_word, value)| {
-                    derive_pin(
-                        identity,
-                        Program::Impls,
-                        &format!("{type_word}-{}", natural_slug(value)),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    implementations.get(&key).map_or_default(|supplied| {
+        supplied
+            .iter()
+            .filter_map(|(type_word, value)| {
+                derive_pin(
+                    identity,
+                    Program::Impls,
+                    &format!("{type_word}-{}", natural_slug(value)),
+                )
+            })
+            .collect()
+    })
 }
 
 /// Run the constant pass over a census.
