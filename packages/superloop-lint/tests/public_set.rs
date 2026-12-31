@@ -111,6 +111,7 @@ fn publication_classification_is_optional_and_complete() {
             .len(),
         2
     );
+    check_list(root.path());
     fs::write(
         root.path().join("public-set.toml"),
         format!("{MANIFEST}version = \"2.10.0\"\n"),
@@ -265,4 +266,37 @@ fn check_drive_prefixes(root: &Path) {
         "{text}"
     );
     assert!(!text.contains("unsafe tracked path"), "{text}");
+}
+
+fn check_list(root: &Path) {
+    let dir = tempfile::tempdir().expect("destination");
+    let out = dir.path().join("paths");
+    let mut list = Command::new(env!("CARGO_BIN_EXE_superloop-lint"));
+    list.current_dir(root)
+        .args(["public-set", "--class", "included", "--out"])
+        .arg(&out);
+    let manifest = root.join("public-set.toml");
+    let before = fs::read(&manifest).expect("manifest");
+    let refused = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
+        .current_dir(root)
+        .args(["public-set", "--class", "included", "--out"])
+        .arg("public-set.toml")
+        .output()
+        .expect("tracked output");
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(fs::read(manifest).expect("original manifest"), before);
+    let output = list.output().expect("list");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected = "public-set.toml\npublic/readme.txt\n";
+    assert_eq!(fs::read_to_string(&out).expect("list"), expected);
+    fs::write(root.join("unknown"), "").expect("unknown");
+    git(root, &["add", "unknown"]);
+    let result = list.output().expect("refuse incomplete selection");
+    assert_eq!(result.status.code(), Some(3));
+    assert_eq!(fs::read_to_string(out).expect("previous list"), expected);
+    git(root, &["rm", "-f", "unknown"]);
 }

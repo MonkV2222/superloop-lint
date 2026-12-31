@@ -16,6 +16,7 @@
 //! | [`typed_subject_raises_and_partially_lowers`] | control | A typed citation row rises from one occurrence to two and lowers back to one. A typed subject is raised and lowered by its observed occurrence count. |
 //! | [`analysis_tolerance_stays_aligned_beside_unused_capacity`] | control | A tolerated analysis citation keeps its flag beside an unused allowance row. |
 //! | [`accepts_an_unread_test_path`] | control | The example path covers two Python files and a third exceeds its allowance. |
+//! | [`a_sparse_helper_preserves_the_unread_test`] | control | A sparse checkout that omits a Python helper still reports an unread Python test and keeps its allowance. |
 //! | [`keeps_an_unread_rust_path`] | control | A Rust test file that disappears keeps its allowance during maintenance. |
 //! | [`capacity_finding_keeps_neighbor_tolerance_aligned`] | control | A repaired typed row produces untolerated capacity while the surviving profile finding stays tolerated. |
 //! | [`generated_selectors_and_audit_leave_unselected_bytes_alone`] | control | Exact selectors constrain writes, and audit reports without moving the list. |
@@ -790,6 +791,38 @@ fn accepts_an_unread_test_path() {
             .iter()
             .any(|row| row.finding.code() == "unread_tests" && !row.tolerated)
     );
+}
+
+/// A sparse checkout that omits a Python helper still reports an unread Python test and keeps its allowance.
+///
+/// ´claim:control:a-sparse-helper-preserves-the-unread-test´
+/// ´test:crate:a-sparse-helper-preserves-the-unread-test´
+#[test]
+fn a_sparse_helper_preserves_the_unread_test() {
+    let root = profile_tree();
+    let path = root.path();
+    write(path, "tools/test_x.py", "");
+    write(path, "gen/make.py", "");
+    crate::test_support::track_all(path);
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(path)
+            .args(["update-index", "--skip-worktree", "gen/make.py"])
+            .status()
+            .expect("sparse helper")
+            .success()
+    );
+    std::fs::remove_file(path.join("gen/make.py")).expect("omit helper");
+    assert!(
+        check(path)
+            .findings
+            .iter()
+            .any(|row| row.finding.code() == "unread_tests" && !row.tolerated)
+    );
+    generated(path, MaintenanceMode::Append);
+    generated(path, MaintenanceMode::Write);
+    let rows = std::fs::read_to_string(path.join(".linter/lists.toml")).expect("allowances");
+    assert!(rows.contains("tools/test_x.py"), "{rows}");
 }
 
 /// A Rust test file that disappears keeps its allowance during maintenance.

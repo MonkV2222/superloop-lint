@@ -127,6 +127,7 @@ mod profile;
 mod program;
 mod prose;
 mod public_set;
+pub use public_set::write_public_set;
 mod python;
 mod reference;
 mod refused;

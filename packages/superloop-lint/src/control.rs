@@ -406,33 +406,20 @@ pub fn allowance_route_complete<'a>(
 }
 
 fn blocked_test_input(route: &ControlObservationPlan<'_>, finding: &Finding) -> bool {
-    use crate::finding::SubjectField;
-
-    if route
+    // A closed directory can hide test names for any owner in the written tree.
+    if route.corpus().universe() == crate::universe::UniverseKind::AsWritten {
+        return true;
+    }
+    route
         .corpus()
-        .selected(|_, path| path.extension().is_some_and(|ext| ext == "rs"))
+        .selected(|_, path| {
+            path.extension()
+                .is_some_and(|ext| ext == "rs" || ext == "py")
+        })
         .any(|(key, input)| {
             route.partition().owner(key) == Some(route.owner())
                 && input.is_err_and(|cause| cause.as_ref() == finding)
         })
-    {
-        return true;
-    }
-    // A closed directory can hide even the names of its children in the as-written universe.
-    let pair = Pair::singleton(route.owner(), route.policy());
-    let Some(Rows::Allowances(rows)) = route.snapshot().lists().get(&pair) else {
-        return false;
-    };
-    rows.iter().any(|row| {
-        let Some(SubjectField::Scalar(path)) = row.subject.fields.get("path") else {
-            return false;
-        };
-        row.subject.finding == "unread_tests"
-            && path.as_bytes().ends_with(b".rs")
-            && BytePath::decode(path).is_ok_and(|key| {
-                crate::plan::folder_failure(&key, route.corpus().findings()) == Some(finding)
-            })
-    })
 }
 
 fn prevents_comparison(route: &ControlObservationPlan<'_>, finding: &Finding) -> bool {
@@ -2337,8 +2324,8 @@ pub fn maintain_generated_with_plan(
         "applied": mode != MaintenanceMode::Audit,
         "findings": untolerable,
     });
-    let mut bytes = match serde_json::to_vec(&response) {
-        Ok(bytes) => bytes,
+    let mut bytes = match superloop_machine_output::encode_json(&response) {
+        Ok(bytes) => bytes.into_bytes(),
         Err(error) => {
             return refused(
                 format!("{error}; the list file has changed"),

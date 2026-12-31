@@ -2915,9 +2915,7 @@ fn a_file_size_limit_keeps_the_original_bytes() {
     track(root.path());
     let result = run_limited("0", &["export", "--owner", "PROJECTA", "--out", "registry"]);
     assert_eq!(result.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&result.stderr).contains("The previous register is unchanged.")
-    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("The previous file is unchanged."));
     assert_eq!(
         fs::read(root.path().join("registry")).expect("register"),
         b"old"

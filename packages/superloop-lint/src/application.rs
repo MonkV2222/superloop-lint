@@ -45,6 +45,7 @@ pub fn observation_profile(selector: &str) -> &'static crate::observation::Profi
         "burn-write" => &burn::WRITE_OBSERVATION_PROFILE,
         "burn-maintenance" => &burn::MAINTENANCE_OBSERVATION_PROFILE,
         "census" => &inspect::CENSUS_OBSERVATION_PROFILE,
+        "public-set" => &inspect::PUBLIC_SET_OBSERVATION_PROFILE,
         "export" => &inspect::EXPORT_OBSERVATION_PROFILE,
         "citation-sites" => &inspect::CITATION_SITES_OBSERVATION_PROFILE,
         "report" => &inspect::REPORT_OBSERVATION_PROFILE,

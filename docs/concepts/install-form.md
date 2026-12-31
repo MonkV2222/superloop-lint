@@ -5,7 +5,7 @@
 1. In a fresh clone of `superloop-tools-shared`, choose the newest signed release and read what it changes. Replace `TAG` with its tag and run `git verify-tag TAG` and `git verify-commit 'TAG^{commit}'`. Check both signing fingerprints against the [publisher’s fingerprint](../../README.md#build-and-install-a-release). Put the full result of `git rev-parse 'TAG^{commit}'` in all six `rev` entries in `Cargo.toml` and write the release version beside them.
 2. Compare the [copied writer](../../packages/pulldown-cmark-to-cmark/README.md) with the newest upstream release. In the local writer’s README, list the changes we kept or left out and explain why.
 3. Sign the release commit and run `ci/gate.sh` at that commit. Then run the [Windows check](../../README.md#build-and-install-a-release) in the same checkout. Stop on failure.
-4. Finish the checks under [For maintainers](../../CONTRIBUTING.md#for-maintainers). Then sign the tag on that commit and publish both.
+4. Finish the checks under [For maintainers](../../CONTRIBUTING.md#for-maintainers). If one of them changes a file, repeat step 3. Then sign the tag on that commit and publish both.
 
 ## For each build
 
@@ -15,7 +15,7 @@ Run `SUPERLOOP_LINT_RELEASE_TAG=vX.Y.Z ci/gate.sh` with the verified tag. Stop o
 
 If an advisory names a fix less than seven days old, copy the first `Cargo.lock` outside the checkout. When you rerun the gate, set `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE` to an age that admits the fix. Compare the two lockfiles. Review every other change and record it with the age and the reason for using it.
 
-Releases before 0.43.0 include the exact `Cargo.lock` they used. From 0.43.0 onward, use a separate clean checkout to diagnose a failure. Run `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="N days" cargo generate-lockfile`. Replace `N` with the whole days since release plus seven. This can bring back known faults and only approximates the original selection. Use the result for comparison only.
+Releases before 0.43.0 include the exact `Cargo.lock` they used. From 0.43.0 onward, if you have the `Cargo.lock` from the original build, start with that. Otherwise use a separate clean checkout to diagnose a failure. Run `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="N days" cargo generate-lockfile`. Replace `N` with the whole days since release plus seven. This can bring back known faults and only approximates the original selection. Use the result for comparison only.
 
 Read the built program’s `--version` JSON on standard error. Check the release state, tag, repository, version, commit and executable digest. Immediately before installation, check again that the tag names the built commit. Install the executable the gate built. Use the same bytes for `superloop-lint` and `superloop-lint-vX.Y.Z` and check both digests. Leave the installed version in place if any check fails. (`[TOOLS-spec:output:linter-build-identity]`) (`[TOOLS-rule:buildcontracts:installation]`)
 

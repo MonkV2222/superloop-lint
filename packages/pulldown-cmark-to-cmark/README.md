@@ -1,6 +1,6 @@
 We keep a local copy of [pulldown-cmark-to-cmark][upstream] 23.0.1 at commit `8e153a295d2d5c1fc7e092c1129b72e8e0f305bc` under Apache-2.0. The formatter needs the spelling and validation changes below.
 
-On 31 December 2026 we compared this copy with upstream 23.0.3. We kept our footnote handling because the writer already receives the complete footnote context. We left out upstream’s error chaining pending separate review.
+On 31 December 2026 we compared this copy with upstream 23.0.3. We kept our footnote handling because the writer already receives the complete footnote context. We left out upstream’s error chaining pending separate review. We have not yet compared the two on our documents.
 
 Upstream describes its library this way:
 

@@ -45,6 +45,7 @@
 |(`test:crate:typed-subject-raises-and-partially-lowers`)|control|A typed citation row rises from one occurrence to two and lowers back to one. A typed subject is raised and lowered by its observed occurrence count.|
 |(`test:crate:analysis-tolerance-stays-aligned-beside-unused-capacity`)|control|A tolerated analysis citation keeps its flag beside an unused allowance row.|
 |(`test:crate:accepts-an-unread-test-path`)|control|The example path covers two Python files and a third exceeds its allowance.|
+|(`test:crate:a-sparse-helper-preserves-the-unread-test`)|control|A sparse checkout that omits a Python helper still reports an unread Python test and keeps its allowance.|
 |(`test:crate:keeps-an-unread-rust-path`)|control|A Rust test file that disappears keeps its allowance during maintenance.|
 |(`test:crate:capacity-finding-keeps-neighbor-tolerance-aligned`)|control|A repaired typed row produces untolerated capacity while the surviving profile finding stays tolerated.|
 |(`test:crate:generated-selectors-and-audit-leave-unselected-bytes-alone`)|control|Exact selectors constrain writes, and audit reports without moving the list.|

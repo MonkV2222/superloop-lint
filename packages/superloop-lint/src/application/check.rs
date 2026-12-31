@@ -578,7 +578,11 @@ fn unread_tests(
     let Some(owners) = plan.activations().owners("profile.tests-conform") else {
         return Vec::new();
     };
-    if !plan.workspace().findings().is_empty() {
+    let corpus = plan.topology().corpus();
+    if !plan.workspace().findings().is_empty()
+        || (corpus.universe() == crate::universe::UniverseKind::AsWritten
+            && !corpus.findings().is_empty())
+    {
         return Vec::new();
     }
     let mut seen = BTreeSet::new();
@@ -587,14 +591,9 @@ fn unread_tests(
         planned.insert(source.path());
         seen.insert((source.owner(), crate::python::is_python(source.path())));
     }
-    let packages: BTreeMap<_, _> = plan
-        .profiles()
-        .sources()
-        .iter()
-        .map(|source| (source.path(), source.package_directory()))
-        .collect();
+    let packages = test_packages(plan);
     let mut groups = BTreeMap::<_, Vec<String>>::new();
-    let corpus = plan.topology().corpus();
+    let mut unknown = BTreeSet::new();
     let manifest = plan.workspace().manifest(Path::new("")).is_some();
     let mut failures = BTreeMap::new();
     for (key, input) in corpus.selected(|_, path| {
@@ -613,13 +612,16 @@ fn unread_tests(
         let python = key.as_bytes().ends_with(b".py");
         let group = (owner, python);
         if python {
-            let name = key
-                .as_bytes()
-                .rsplit(|byte| *byte == b'/')
-                .next()
-                .unwrap_or_default();
-            if seen.contains(&group) || !(name.starts_with(b"test_") || name.ends_with(b"_test.py"))
-            {
+            if let Err(cause) = &input {
+                if plan.profiles().failures.contains(cause) {
+                    unknown.insert(owner);
+                    continue;
+                }
+                if corpus.findings().contains(cause) {
+                    continue;
+                }
+            }
+            if seen.contains(&group) || !python_test_name(key.as_bytes()) {
                 continue;
             }
         } else {
@@ -649,6 +651,9 @@ fn unread_tests(
         findings.push(read_failure(owner, path, &error, count));
     }
     for (((owner, python), package), paths) in groups {
+        if python && unknown.contains(owner) {
+            continue;
+        }
         let some = seen.contains(&(owner, python));
         let count = if some { 1 } else { paths.len() };
         let reason = omission_reason(owner, python, count, manifest, package);
@@ -664,6 +669,19 @@ fn unread_tests(
         }
     }
     findings
+}
+
+fn test_packages(plan: &ExecutionPlan) -> std::collections::BTreeMap<&Path, &Path> {
+    plan.profiles()
+        .sources()
+        .iter()
+        .map(|source| (source.path(), source.package_directory()))
+        .collect()
+}
+
+fn python_test_name(path: &[u8]) -> bool {
+    let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+    name.starts_with(b"test_") || name.ends_with(b"_test.py")
 }
 
 fn read_failure(owner: &str, path: String, error: &str, count: usize) -> crate::Finding {

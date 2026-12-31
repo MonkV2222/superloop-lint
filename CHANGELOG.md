@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.44.0
+
+### What may change for you
+
+- `check` reports a missing Python test file once. When a folder cannot be read in `as-written`, the linter withholds unread test counts and keeps the allowances until it can compare them.
+- JSON now escapes U+007F through U+009F. If you compare bytes, expect different spelling for those characters.
+
+### New command
+
+`superloop-lint public-set --class included --out FILE` uses Git and `public-set.toml` to write the tracked paths selected for publication. Choose `excluded` for the rest. Choose a FILE that Git does not track. Exit 0 replaces FILE, exit 1 reports a runtime failure, exit 2 reports incorrect usage and exit 3 reports findings and leaves FILE alone.
+
 ## 0.43.0
 
 ### What may change for you

@@ -1,7 +1,8 @@
-The `superloop-lint` binary accepts these commands; each corpus command reads one configuration snapshot from `--root` before it runs, while `fmt` takes Markdown paths and has no root.
+The `superloop-lint` binary accepts these commands; `public-set` reads the Git index and `public-set.toml`, `fmt` takes Markdown paths and the other commands read one configuration snapshot from `--root`.
 
 |Command|Purpose|
 |-------|-------|
+|`public-set --class included --out FILE`|Write tracked paths selected for publication. Choose `excluded` for the rest.|
 |`export --root ROOT --owner OWNER --out PATH`|Write one local owner's deterministic TOML registry; optional `--write-report FILE --write-stamp FILE` publishes a build report and success stamp.|
 |`citation-sites --root ROOT`|Emit the check recognizer's resolved citation sites as versioned JSON (`class.linter.citation-sites` 1.0.0) for the public cut; addresses and paths only, never document text.|
 |`check`|Judge the corpus and report findings.|

@@ -14,6 +14,14 @@ pub const CENSUS_OBSERVATION_PROFILE: crate::observation::Profile = crate::obser
     selector: "census",
     stages: &[Stage::new("census.audit", Mode::Verify).with_counters(&[Counter::ItemsInspected])],
 };
+pub const PUBLIC_SET_OBSERVATION_PROFILE: crate::observation::Profile =
+    crate::observation::Profile {
+        selector: "public-set",
+        stages: &[
+            Stage::new("public-set.select", Mode::Evaluate),
+            Stage::new("public-set.write", Mode::Publish),
+        ],
+    };
 pub const EXPORT_OBSERVATION_PROFILE: crate::observation::Profile = crate::observation::Profile {
     selector: "export",
     stages: &[

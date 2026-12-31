@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
+use superloop_machine_output::encode_json;
 use tracing::{Event, Id, Level, Span, Subscriber, field::Visit};
 use tracing_subscriber::{Layer, Registry, layer::Context, prelude::*, registry::LookupSpan};
 
@@ -462,7 +463,7 @@ impl OperationObservation {
         {
             return Err(invalid());
         }
-        if serde_json::to_vec(self)?.len() > MAX_PAYLOAD {
+        if encode_json(self)?.len() > MAX_PAYLOAD {
             return Err(invalid());
         }
         Ok(())
@@ -620,9 +621,8 @@ fn destination_stages(profile: &Profile) -> &'static [StageDescriptor] {
     match profile.selector {
         "check" | "fmt-check" | "fmt-write" | "project-preview" | "project-write"
         | "fix-test-write" | "fix-todo-write" | "assemble-verify" | "assemble-write"
-        | "burn-write" | "burn-maintenance" | "census" | "export" | "citation-sites" => {
-            destination::STAGES
-        }
+        | "burn-write" | "burn-maintenance" | "census" | "export" | "public-set"
+        | "citation-sites" => destination::STAGES,
         _ => &[],
     }
 }
@@ -1440,7 +1440,7 @@ pub(crate) fn fit(record: &mut OperationObservation) {
         fit_sequential(record);
         return;
     }
-    while serde_json::to_vec(&*record).is_ok_and(|bytes| bytes.len() > MAX_PAYLOAD) {
+    while encode_json(&*record).is_ok_and(|bytes| bytes.len() > MAX_PAYLOAD) {
         let before = record.clone();
         let batch = (record.stages.len() / 8).max(16);
         let mut folded = 0;
@@ -1456,13 +1456,13 @@ pub(crate) fn fit(record: &mut OperationObservation) {
         if folded == 0 {
             break;
         }
-        if serde_json::to_vec(&*record).is_ok_and(|bytes| bytes.len() <= MAX_PAYLOAD) {
+        if encode_json(&*record).is_ok_and(|bytes| bytes.len() <= MAX_PAYLOAD) {
             *record = before;
             for _ in 0..folded {
                 if !fold_attribution(record) {
                     fold_parent(record);
                 }
-                if serde_json::to_vec(&*record).is_ok_and(|bytes| bytes.len() <= MAX_PAYLOAD) {
+                if encode_json(&*record).is_ok_and(|bytes| bytes.len() <= MAX_PAYLOAD) {
                     break;
                 }
             }
@@ -1472,7 +1472,7 @@ pub(crate) fn fit(record: &mut OperationObservation) {
 }
 
 fn fit_sequential(record: &mut OperationObservation) {
-    while serde_json::to_vec(&*record).is_ok_and(|bytes| bytes.len() > MAX_PAYLOAD) {
+    while encode_json(&*record).is_ok_and(|bytes| bytes.len() > MAX_PAYLOAD) {
         if fold_attribution(record) {
             coalesce_paths(record);
             continue;

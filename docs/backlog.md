@@ -10,13 +10,9 @@ Requests guide work on interoperability, publishing and authoring conventions. W
 
 Two builds of one commit can select different dependencies. Consider including the digest of `Cargo.lock` in `--version`. Agree on the change with the owners of the shared build identity and its readers first.
 
-### Count unread tests only when the files are known (S, 31 December)
+### Check missing rows and titles in document outlines (S, 31 December)
 
-**Need.** When an owner’s only selected Python test file is missing, `check` reports its absence and says no Python test file was selected. In `as-written`, a closed folder can leave a false count for a Python example or a group of files.
-
-**Change.** Use the reader’s failure to suppress the second message and hold the allowance comparison when a folder hides an input.
-
-**Done when.** A missing file is named once and an unseen file never counts as zero.
+When a manifest lists only some parts of a document, have `labels.outlines-conform` name each part that has no row. Compare each row’s displayed title with the heading it points to.
 
 ### Start Rust discovery below the repository root (M, 29 December)
 
@@ -25,14 +21,6 @@ When the root has no manifest, start from a single outermost Cargo.toml. Check o
 ### Recognise more Rust test attributes (S, 29 December)
 
 Decide which attributes such as `#[rstest]` identify tests and how to count their cases.
-
-### Escape terminal controls in JSON (S, 28 December)
-
-**Need.** A terminal can interpret U+007F through U+009F inside quoted text. Reports and standard output must escape these characters alike.
-
-**Change.** Ask `superloop-machine-output` to escape these characters in results and standard error records, including panic retries, and expose the same encoder for local use. Use it in `output_policy::publication_json` for reports and in `control.rs` for `burn`, which writes its own result.
-
-**Done when.** Reports, `burn` and other results on standard output use one encoder. Both streams escape the range and parsed strings retain their values.
 
 ### Reconcile remaining reader documentation and classification (S, 28 December)
 

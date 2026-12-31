@@ -348,7 +348,7 @@ pub(crate) fn replace_register(path: &Path, bytes: &[u8]) -> Result<(), String> 
             ));
         }
         Ok(meta) => {
-            std::fs::File::options().write(true).open(path).map_err(|error| format!("{name}: the existing register cannot be written. {error}. Change its permissions or choose another path."))?;
+            std::fs::File::options().write(true).open(path).map_err(|error| format!("{name}: the existing file cannot be written. {error}. Change its permissions or choose another path."))?;
             Some(meta)
         }
         Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
@@ -402,9 +402,9 @@ pub(crate) fn replace_register(path: &Path, bytes: &[u8]) -> Result<(), String> 
     };
     publish().map_err(|error| {
         let state = if old.is_some() {
-            format!("could not be replaced. {error}. The previous register is unchanged.")
+            format!("could not be replaced. {error}. The previous file is unchanged.")
         } else {
-            format!("could not be written. {error}. No register was written.")
+            format!("could not be written. {error}. No file was written.")
         };
         format!("{name}: {state} Check free space and access to its folder.")
     })?;

@@ -100,7 +100,7 @@ use commands::{
 #[path = "superloop-lint/checker_output.rs"]
 mod checker_output;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -192,6 +192,21 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List tracked paths included or excluded by public-set.toml.
+    ///
+    /// Git supplies the tracked paths. The file lists sorted paths relative to the
+    /// repository root, one per line. Read the file only after exit 0.
+    PublicSet {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Choose which paths to write.
+        #[arg(long, value_parser = ["included", "excluded"])]
+        class: String,
+        /// Replace this file after the whole selection passes. Exit 3 leaves it as it was.
+        /// A relative path starts at the current folder, not at --root. Git must not track it.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
     /// Emit the check recognizer's resolved citation sites as versioned JSON.
     CitationSites {
         #[arg(long, default_value = ".")]
@@ -378,6 +393,7 @@ enum Command {
 impl Command {
     const fn operation_token(&self) -> &'static str {
         match self {
+            Self::PublicSet { .. } => "public-set",
             Self::Check { .. } => "check",
             Self::Fmt { .. } => "fmt",
             Self::Project { .. } => "project",
@@ -397,6 +413,7 @@ impl Command {
         match self {
             Self::Check { .. } => "check",
             Self::Fmt { check: true, .. } => "fmt-check",
+            Self::PublicSet { .. } => "public-set",
             Self::Fmt { check: false, .. } => "fmt-write",
             Self::Project { write: true, .. } => "project-write",
             Self::Project { write: false, .. } => "project-preview",
@@ -452,7 +469,7 @@ impl Command {
             | Self::Burn { root, .. }
             | Self::Project { root, .. }
             | Self::Fix { root, .. } => Some(root),
-            Self::Fmt { .. } => None,
+            Self::Fmt { .. } | Self::PublicSet { .. } => None,
         }
     }
 }
@@ -621,7 +638,41 @@ fn dispatch_admitted(args: Args, command_started: Instant) -> ExitCode {
         return run_fmt(paths, *check, output, args.base.debug);
     }
 
+    if let Command::PublicSet { root, class, out } = &args.command {
+        return run_public_set(root, class, out, args.base.debug);
+    }
     run_corpus_command(args, command_started)
+}
+
+fn run_public_set(root: &Path, class: &str, out: &Path, debug: bool) -> ExitCode {
+    let result = {
+        let _stage = superloop_lint::observation_span!("public-set.select").entered();
+        policy::require_consistent_runtime()
+            .map_err(|error| error.to_string())
+            .and_then(|()| superloop_lint::write_public_set(root, class == "included", out))
+    };
+    let (paths, findings) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            policy::mark_refusal(FailureClass::Mutation);
+            tracing::error!(target: "superloop_lint", "{error}");
+            return output::ExitClass::Failure.exit_code();
+        }
+    };
+    let findings: Vec<_> = findings
+        .into_iter()
+        .map(superloop_lint::ReportedFinding::from)
+        .collect();
+    let report = serde_json::json!({"class": class, "paths": paths, "findings": findings});
+    finish_judgment(
+        &report,
+        findings.is_empty(),
+        &checker_output::CheckOutputArgs {
+            report: None,
+            stamp: None,
+        },
+        debug,
+    )
 }
 
 fn selected_exit_code(code: ExitCode) -> u8 {
@@ -750,6 +801,7 @@ fn run_corpus_command(args: Args, command_started: Instant) -> ExitCode {
     }
 
     match args.command {
+        Command::PublicSet { .. } => unreachable!("handled before corpus loading"),
         Command::CitationSites { output, .. } => run_citation_sites(&plan, &output),
         Command::Export {
             owner, out, output, ..

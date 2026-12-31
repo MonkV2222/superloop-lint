@@ -204,7 +204,7 @@ fn identified<T>(report: &T) -> Identified<'_, T> {
 /// Returns a serialization error if the report cannot be encoded as JSON.
 pub fn publication_json<T: Serialize>(report: &T) -> serde_json::Result<Vec<u8>> {
     require_consistent_runtime().map_err(serde_json::Error::io)?;
-    serde_json::to_vec(&identified(report))
+    superloop_machine_output::encode_json(&identified(report)).map(String::into_bytes)
 }
 
 fn version_message(identity: &BuildIdentity, version: &str) -> String {
