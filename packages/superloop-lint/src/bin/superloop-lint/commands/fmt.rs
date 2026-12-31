@@ -116,8 +116,8 @@ pub fn run_fmt(
 fn repair_command(change: &superloop_lint::FormatChange) -> String {
     if change.repair.is_some() {
         format!(
-            "Run superloop-lint fmt -- '{}'",
-            change.path.replace('\'', "'\\''")
+            "Run superloop-lint fmt -- {}",
+            superloop_lint::Repair::quote_argument(&change.path, cfg!(windows))
         )
     } else {
         "Run superloop-lint fmt with the original file name".to_owned()

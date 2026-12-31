@@ -7,6 +7,7 @@
 //!
 //! | Test | Area | Claim |
 //! |------|------|-------|
+//! | [`quotes_repair_paths_for_both_platforms`] | report | Printed repairs preserve separators, spaces and a closing backslash on Windows and apostrophes elsewhere. |
 //! | [`library_capture_covers_only_supplied_preparation`] | observation | Library capture includes only preparation the library invocation owns. |
 //! | [`reports_a_clean_carrier`] | report | A corpus in good standing reports itself as clean, carrying the counts a reader wants — sources scanned, mints, citations resolved — and no findings at all. A tree of prose alone covers no assets, which is a count of zero rather than a defect. |
 //! | [`carries_the_profile_counts_beside_the_prose_counts`] | report | The report carries the inventory profile's counts beside the prose ones, in the structure and in the serialised form alike: how many tests are covered, how many labelled, how many missing, and the split by area. A covered test carrying no label fails the run when its declared owner activates the test profile. |
@@ -17,6 +18,7 @@
 //! | [`settles_every_projection_and_leaves_the_tree_byte_for_byte`] | projection | All three projections settle together, and settling is a statement about the tree's bytes: a second write rewrites nothing and bootstraps nothing, the constant sweep included, and every file of the tree is byte for byte what the first write left. The verify path afterwards agrees — no failure, the same counts, and no side effect of its own — so a check run after a write means something for each of the three. |
 //! | [`restores_a_hand_edited_test_index_byte_for_byte`] | projection | An in-file test index edited by hand is staleness the verify path reports and a write undoes to the byte. The cell edited is inside the generated region and nowhere else, so what is restored is the generator's own prior output rather than a rederivation from an author's altered gloss: the region belongs to the labels, and a hand-edit inside it is undone. |
 //! | [`flags_and_restores_a_hand_edited_constant_pin`] | projection | A constant pin edited by hand is staleness on the same terms as a projection's: the verify path reports it and a write restores the derived pin to the byte. The constant sweep is the third projection and had no coverage at the tree at all — every test of this command ran it over a tree carrying no constant — so a value and its pin could drift apart with the command reporting nothing. |
+//! | [`pins_shared_identities_in_place`] | projection | Two declarations with the same identity receive their own pins and leave the module example alone. |
 //! | [`leaves_an_unsubscribed_owners_share_uncensused`] | projection | An owner that has not activated the projection family contributes no figure to any of the three sweeps: its covered sources, its folders and its covered constants are absent from the counts, not counted and excused. The same tree projected under an explicit wildcard snapshot counts both packages, so what removes the quiet share is the narrower declared subscription rather than anything about the tree. |
 //! | [`writes_nothing_into_an_unsubscribed_owners_share`] | projection | A write under the declared surface leaves an unsubscribed owner's share byte for byte as it stood: no readme is bootstrapped into it, no index is injected, no pin is written — while the subscribed share gains its projections in the same run. |
 //! | [`leaves_an_artifact_standing_in_an_unsubscribed_share_unread`] | projection | A projection artifact already standing in an unsubscribed owner's share is simply not read: staleness in it is neither reported nor repaired, and a write leaves it exactly as it stands. An unrouted run over the same tree reports the staleness, so what silences it is the subscription and nothing else. |
@@ -29,6 +31,26 @@ use crate::observation::Entry;
 use crate::observation::record_operation;
 use crate::report::{check, project_with};
 use crate::test_support::{declare_label_surface, initialise_and_track};
+
+/// Printed repairs preserve separators, spaces and a closing backslash on Windows and apostrophes elsewhere.
+///
+/// ´claim:report:quoted-repair-paths´
+/// ´test:crate:quotes-repair-paths-for-both-platforms´
+#[test]
+fn quotes_repair_paths_for_both_platforms() {
+    use crate::Repair;
+
+    assert_eq!(Repair::quote_argument(r"docs\design", true), r"docs\design");
+    assert_eq!(
+        Repair::quote_argument(r"two words\", true),
+        r#""two words\\""#
+    );
+    assert_eq!(
+        Repair::quote_argument(r"docs\design", false),
+        r"'docs\design'"
+    );
+    assert_eq!(Repair::quote_argument("a'b", false), r"'a'\''b'");
+}
 
 /// Library capture includes only preparation the library invocation owns.
 ///
@@ -605,6 +627,32 @@ fn flags_and_restores_a_hand_edited_constant_pin() {
         0,
         "and the check is clean again"
     );
+}
+
+/// Two declarations with the same identity receive their own pins and leave the module example alone.
+///
+/// ´claim:projection:shared-identities-get-their-own-pins´
+/// ´test:crate:pins-shared-identities-in-place´
+#[test]
+fn pins_shared_identities_in_place() {
+    let root = constant_tree();
+    let source = root.path().join("packages/demo/src/maths/norms.rs");
+    let text = fs::read_to_string(&source).expect("read");
+    let pair = text.replace("pub fn norm() {}", &text.replace("32;", "64;"));
+    let example = text
+        .lines()
+        .find(|line| line.contains("const:"))
+        .expect("identity")
+        .replace("///", "//!");
+    let input = format!("{example}\n{pair}");
+    fs::write(&source, &input).expect("write");
+    let report = project_with(root.path(), Some(&projection_names()), &[], None, true);
+    assert_eq!(report.constant.bootstrapped, 2);
+    assert_eq!(report.failures, 0, "{:?}", report.findings);
+    let output = fs::read_to_string(source).expect("read");
+    assert!(output.starts_with(&format!("{example}\n///")));
+    assert!(output.contains("const:demo:norm-width-count-32"));
+    assert!(output.contains("const:demo:norm-width-count-64"));
 }
 
 /// The routed fixture: the constant tree joined by a second package whose

@@ -947,6 +947,7 @@ impl Refusal {
     fn local_repair(&self) -> crate::Repair {
         match self {
             Self::Retired { .. }
+            | Self::UnknownPolicy { .. }
             | Self::Unpaired { .. }
             | Self::BurnInputInsideTree { .. }
             | Self::NonPositiveMaximum { .. } => crate::Repair::embedded(),
@@ -1007,16 +1008,6 @@ impl Refusal {
                 crate::Repair::edit("Fix the reported cause and retry.")
             }
             Self::EmptyBurnDocument { .. } => crate::Repair::edit("Supply at least one entry."),
-            Self::UnknownPolicy { policy, .. } => {
-                if policy
-                    .split_ascii_whitespace()
-                    .any(|word| word.starts_with("assembly."))
-                {
-                    crate::Repair::embedded()
-                } else {
-                    crate::Repair::edit("See the policy table in the package README.")
-                }
-            }
             Self::MissingPolicyDependency { required, .. } => {
                 crate::Repair::edit(format!("Activate {required} and supply its list."))
             }
@@ -1326,7 +1317,26 @@ impl Refusal {
                 {
                     formatter.write_str("; use assembly.publications-current")?;
                 }
-                Ok(())
+                let mut names: Vec<_> = crate::catalogue::CATALOG
+                    .iter()
+                    .map(|row| row.name)
+                    .collect();
+                names.sort_unstable();
+                let family = policy
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or(policy)
+                    .split('.')
+                    .next();
+                if let Some(family) = family
+                    && names
+                        .iter()
+                        .any(|name| name.split('.').next() == Some(family))
+                {
+                    names.retain(|name| name.split('.').next() == Some(family));
+                    return write!(formatter, ". Known {family} policies: {}", names.join(", "));
+                }
+                write!(formatter, ". Known policies: {}", names.join(", "))
             }
             Self::MissingPolicyDependency {
                 requiring,

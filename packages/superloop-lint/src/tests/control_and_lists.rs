@@ -15,6 +15,8 @@
 //! | [`statement_allowance_round_trips_through_maintenance_and_check`] |  | Append records a silent test under the statement key, check tolerates it but reports spare capacity, writing a sentence removes its allowance, and the retired key refuses. |
 //! | [`typed_subject_raises_and_partially_lowers`] | control | A typed citation row rises from one occurrence to two and lowers back to one. A typed subject is raised and lowered by its observed occurrence count. |
 //! | [`analysis_tolerance_stays_aligned_beside_unused_capacity`] | control | A tolerated analysis citation keeps its flag beside an unused allowance row. |
+//! | [`accepts_an_unread_test_path`] | control | The example path covers two Python files and a third exceeds its allowance. |
+//! | [`keeps_an_unread_rust_path`] | control | A Rust test file that disappears keeps its allowance during maintenance. |
 //! | [`capacity_finding_keeps_neighbor_tolerance_aligned`] | control | A repaired typed row produces untolerated capacity while the surviving profile finding stays tolerated. |
 //! | [`generated_selectors_and_audit_leave_unselected_bytes_alone`] | control | Exact selectors constrain writes, and audit reports without moving the list. |
 //! | [`reach_uses_the_declaration_owner_and_unknown_producers_stay_unknown`] | control | A reach finding's subject is not its repairing owner, and a shared profile variant needs explicit producer context to become admissible. |
@@ -763,6 +765,65 @@ fn analysis_tolerance_stays_aligned_beside_unused_capacity() {
             .message
             .contains(&format!("--root '{}'", root.path().display()))
     );
+}
+
+/// The example path covers two Python files and a third exceeds its allowance.
+///
+/// ´claim:control:accepts-an-unread-test-path´
+/// ´test:crate:accepts-an-unread-test-path´
+#[test]
+fn accepts_an_unread_test_path() {
+    let root = profile_tree();
+    write(root.path(), "other/a_test.py", "");
+    write(root.path(), "other/test_b.py", "");
+    crate::test_support::track_all(root.path());
+    let appended = generated(root.path(), MaintenanceMode::Append);
+    assert_eq!(appended["failures"], 0, "{appended}");
+    let lists = root.path().join(".linter/lists.toml");
+    let accepted = std::fs::read_to_string(&lists).expect("accepted paths");
+    assert!(accepted.contains("a_test.py\", maximum = 2"), "{accepted}");
+    write(root.path(), "other/test_c.py", "");
+    crate::test_support::track_all(root.path());
+    assert!(
+        check(root.path())
+            .findings
+            .iter()
+            .any(|row| row.finding.code() == "unread_tests" && !row.tolerated)
+    );
+}
+
+/// A Rust test file that disappears keeps its allowance during maintenance.
+///
+/// ´claim:control:keeps-an-unread-rust-path´
+/// ´test:crate:keeps-an-unread-rust-path´
+#[test]
+fn keeps_an_unread_rust_path() {
+    let root = profile_tree();
+    let path = root.path();
+    let shape = std::fs::read_to_string(path.join(".linter/shape.toml")).expect("shape");
+    write(
+        path,
+        ".linter/shape.toml",
+        &shape.replace("git-tracked", "tracked-exclusive"),
+    );
+    write(path, "examples/a.rs", "#[test]\nfn outside() {}\n");
+    crate::test_support::track_all(path);
+    let appended = generated(path, MaintenanceMode::Append);
+    assert_eq!(appended["failures"], 0, "{appended}");
+    let lists = path.join(".linter/lists.toml");
+    let accepted = std::fs::read_to_string(&lists).expect("accepted paths");
+    assert!(accepted.contains("examples/a.rs"), "{accepted}");
+    std::fs::remove_file(path.join("examples/a.rs")).expect("remove example");
+    assert!(
+        check(path)
+            .findings
+            .iter()
+            .all(|row| !matches!(row.finding, Finding::UnusedAllowanceCapacity { .. }))
+    );
+    // Tracked-exclusive refuses writes at inventory time. Exercise the reader guard too.
+    write(path, ".linter/shape.toml", &shape);
+    let _report = generated(path, MaintenanceMode::Write);
+    assert_eq!(std::fs::read_to_string(lists).expect("lists"), accepted);
 }
 
 /// A repaired typed row produces untolerated capacity while the surviving profile finding stays tolerated.

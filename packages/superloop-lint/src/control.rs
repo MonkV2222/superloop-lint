@@ -405,13 +405,54 @@ pub fn allowance_route_complete<'a>(
             .any(|finding| prevents_comparison(route, finding))
 }
 
+fn blocked_test_input(route: &ControlObservationPlan<'_>, finding: &Finding) -> bool {
+    use crate::finding::SubjectField;
+
+    if route
+        .corpus()
+        .selected(|_, path| path.extension().is_some_and(|ext| ext == "rs"))
+        .any(|(key, input)| {
+            route.partition().owner(key) == Some(route.owner())
+                && input.is_err_and(|cause| cause.as_ref() == finding)
+        })
+    {
+        return true;
+    }
+    // A closed directory can hide even the names of its children in the as-written universe.
+    let pair = Pair::singleton(route.owner(), route.policy());
+    let Some(Rows::Allowances(rows)) = route.snapshot().lists().get(&pair) else {
+        return false;
+    };
+    rows.iter().any(|row| {
+        let Some(SubjectField::Scalar(path)) = row.subject.fields.get("path") else {
+            return false;
+        };
+        row.subject.finding == "unread_tests"
+            && path.as_bytes().ends_with(b".rs")
+            && BytePath::decode(path).is_ok_and(|key| {
+                crate::plan::folder_failure(&key, route.corpus().findings()) == Some(finding)
+            })
+    })
+}
+
 fn prevents_comparison(route: &ControlObservationPlan<'_>, finding: &Finding) -> bool {
+    if let Finding::UnreadTests {
+        failed: true,
+        owner,
+        ..
+    } = finding
+    {
+        return route.owner() == owner && route.policy() == "profile.tests-conform";
+    }
     // An inventory entry alone says nothing about the readers of the shared check.
     if let Finding::MissingTrackedPath { path } | Finding::TraversalFailure { path, .. } = finding
         && let Some(plan) = route.execution()
         && let Ok(key) = BytePath::decode(path)
         && route.corpus().findings().contains(finding)
     {
+        if route.policy() == "profile.tests-conform" && blocked_test_input(route, finding) {
+            return true;
+        }
         return plan.workspace().graph_failures().contains(finding)
             || plan.profiles().failures.contains(finding)
             || plan.labels().failures.contains(finding)
@@ -521,6 +562,7 @@ pub const fn evaluation_failure(finding: &Finding) -> bool {
         | Finding::MissingConstantWarrant { .. }
         | Finding::NothingGoverned { .. }
         | Finding::InactiveProseOwner { .. }
+        | Finding::UnreadTests { .. }
         | Finding::UngovernedActivation { .. }
         | Finding::VacuousSurface { .. }
         | Finding::UntrackedPath { .. }
@@ -601,7 +643,7 @@ fn observe_fingerprints(
         };
         let identity = Identity::Typed(subject.clone());
         let count = observation.rows.entry(identity).or_default();
-        *count += 1;
+        *count += finding.occurrences() as u64;
         details.insert(
             format!("{} {:?}", subject.finding, subject.fields),
             (format!("{} at {location}", finding.code()), *count),
@@ -2202,7 +2244,8 @@ pub fn maintain_generated_with_plan(
                         && !handled_path
                         && !matches!(
                             reported.finding,
-                            Finding::UnusedAllowanceCapacity { .. }
+                            Finding::UnreadTests { .. }
+                                | Finding::UnusedAllowanceCapacity { .. }
                                 | Finding::BurnListGrowth { .. }
                                 | Finding::StaleBurnEntry { .. }
                         )

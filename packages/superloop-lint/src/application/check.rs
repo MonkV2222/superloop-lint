@@ -381,6 +381,12 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
                 ungoverned_findings(configuration.as_ref()),
                 None,
             );
+            extend_findings(
+                &mut before,
+                &mut producers,
+                unread_tests(plan, &test_sources),
+                Some("profile.tests-conform"),
+            );
             (before, producers)
         }
     };
@@ -534,6 +540,177 @@ pub(super) fn check_with_plan_unobserved(plan: &ExecutionPlan, workers: usize) -
             report.public_set = public_set;
             report.with_deferred(declared.deferred_policies())
         }
+    }
+}
+
+fn rust_tests(
+    plan: &ExecutionPlan,
+    owner: &str,
+    source: Result<&Path, &crate::Finding>,
+) -> Result<bool, String> {
+    let path = match source {
+        Ok(path) => path,
+        Err(error)
+            if plan.topology().corpus().findings().contains(error)
+                || plan.profiles().failures.contains(error) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    match crate::observation::destination::read_text(plan.root(), &plan.root().join(path)) {
+        Ok(text) => {
+            Ok(crate::census::scan_source(owner, path, &text).is_ok_and(|tests| !tests.is_empty()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+// Probe only the complement of the plan. These tests supply no labels or assets.
+fn unread_tests(
+    plan: &ExecutionPlan,
+    selected: &[crate::plan::ProfileSource],
+) -> Vec<crate::Finding> {
+    use crate::Finding;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let Some(owners) = plan.activations().owners("profile.tests-conform") else {
+        return Vec::new();
+    };
+    if !plan.workspace().findings().is_empty() {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    let mut planned = BTreeSet::new();
+    for source in selected {
+        planned.insert(source.path());
+        seen.insert((source.owner(), crate::python::is_python(source.path())));
+    }
+    let packages: BTreeMap<_, _> = plan
+        .profiles()
+        .sources()
+        .iter()
+        .map(|source| (source.path(), source.package_directory()))
+        .collect();
+    let mut groups = BTreeMap::<_, Vec<String>>::new();
+    let corpus = plan.topology().corpus();
+    let manifest = plan.workspace().manifest(Path::new("")).is_some();
+    let mut failures = BTreeMap::new();
+    for (key, input) in corpus.selected(|_, path| {
+        path.extension()
+            .is_some_and(|ext| ext == "rs" || ext == "py")
+            && !planned.contains(path)
+    }) {
+        let Some(owner) = plan
+            .topology()
+            .partition()
+            .owner(key)
+            .filter(|owner| owners.contains(*owner))
+        else {
+            continue;
+        };
+        let python = key.as_bytes().ends_with(b".py");
+        let group = (owner, python);
+        if python {
+            let name = key
+                .as_bytes()
+                .rsplit(|byte| *byte == b'/')
+                .next()
+                .unwrap_or_default();
+            if seen.contains(&group) || !(name.starts_with(b"test_") || name.ends_with(b"_test.py"))
+            {
+                continue;
+            }
+        } else {
+            match rust_tests(plan, owner, input.as_deref().map_err(Box::as_ref)) {
+                Ok(false) => continue,
+                Err(error) => {
+                    let (_, _, count) = failures
+                        .entry(owner)
+                        .or_insert_with(|| (key.display(), error, 0_usize));
+                    *count += 1;
+                    continue;
+                }
+                Ok(true) => {}
+            }
+        }
+        let package = input
+            .ok()
+            .and_then(|path| packages.get(path))
+            .map(|directory| plan.labels().adoption().owner_of(directory).as_str());
+        groups
+            .entry((group, package))
+            .or_default()
+            .push(key.display());
+    }
+    let mut findings = Vec::new();
+    for (owner, (path, error, count)) in failures {
+        findings.push(read_failure(owner, path, &error, count));
+    }
+    for (((owner, python), package), paths) in groups {
+        let some = seen.contains(&(owner, python));
+        let count = if some { 1 } else { paths.len() };
+        let reason = omission_reason(owner, python, count, manifest, package);
+        let examples = if some { paths.len() } else { 1 };
+        for path in paths.into_iter().take(examples) {
+            findings.push(Finding::UnreadTests {
+                owner: owner.into(),
+                path,
+                reason: reason.clone(),
+                failed: false,
+                count,
+            });
+        }
+    }
+    findings
+}
+
+fn read_failure(owner: &str, path: String, error: &str, count: usize) -> crate::Finding {
+    let files = if count == 1 { "file" } else { "files" };
+    crate::Finding::UnreadTests {
+        owner: owner.into(),
+        path,
+        reason: format!(
+            "could not read {count} Rust source {files} to look for tests. First cause: {error}"
+        ),
+        failed: true,
+        count,
+    }
+}
+
+fn omission_reason(
+    owner: &str,
+    python: bool,
+    count: usize,
+    manifest: bool,
+    package: Option<&str>,
+) -> String {
+    let subject = match count {
+        1 => "this file".to_owned(),
+        2 => "this file and one other".to_owned(),
+        n => format!("this file and {} others", n - 1),
+    };
+    let holds = if count == 1 { "holds" } else { "hold" };
+    if let Some(package) = package {
+        return format!(
+            "{subject} {} not checked because the package belongs to {package}, which does not use profile.tests-conform. Activate the policy for {package} too.",
+            if count == 1 { "was" } else { "were" }
+        );
+    }
+    if python {
+        format!(
+            "{subject} {} a Python test name, but no Python test file was selected for {owner}. Use test_*.py under ci/ or tests/ at the package or repository root, or rename a helper.",
+            if count == 1 { "has" } else { "have" }
+        )
+    } else if manifest {
+        format!(
+            "{subject} {holds} Rust tests that were not checked. Tests are read from src/ and tests/ in the packages of the root Cargo.toml. Move them there or add their package to its members."
+        )
+    } else {
+        format!(
+            "{subject} {holds} Rust tests that were not checked. No root Cargo.toml was selected. A .linter folder beside a workspace Cargo.toml checks only that tree. Run check there."
+        )
     }
 }
 

@@ -2287,7 +2287,7 @@ fn indexed_absence(key: &BytePath, skip_worktree: &BTreeSet<BytePath>) -> Findin
 }
 
 // Display escapes preserve slashes. Match only whole path components.
-fn folder_failure<'a>(key: &BytePath, failures: &'a [Finding]) -> Option<&'a Finding> {
+pub fn folder_failure<'a>(key: &BytePath, failures: &'a [Finding]) -> Option<&'a Finding> {
     let name = key.display();
     failures
         .iter()

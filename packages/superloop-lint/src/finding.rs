@@ -1274,6 +1274,19 @@ pub enum Finding {
         /// Markdown sources attributed to that owner by the partition.
         sources: usize,
     },
+    /// A test file outside the active inventory, or a failed Rust probe.
+    UnreadTests {
+        /// Partition owner.
+        owner: String,
+        /// One example in repository coordinates.
+        path: String,
+        /// What was missed and why.
+        reason: String,
+        /// Only confirmed omissions admit allowances.
+        failed: bool,
+        /// Number of files represented by the example.
+        count: usize,
+    },
     /// One owner's activations govern nothing where other owners govern a share.
     ///
     /// The whole-check report above cannot see this: a declaration where most
@@ -1663,6 +1676,12 @@ impl Finding {
         };
         Self::TraversalFailure { path, message }
     }
+    pub(crate) const fn occurrences(&self) -> usize {
+        match self {
+            Self::UnreadTests { count, .. } => *count,
+            _ => 1,
+        }
+    }
 
     /// The exact subject an allowance can name, if this finding is tolerable.
     #[must_use]
@@ -1674,6 +1693,12 @@ impl Finding {
         use SubjectField::{Labels, Scalar};
         let mut fields = BTreeMap::new();
         match self {
+            Self::UnreadTests { path, failed, .. } => {
+                if *failed {
+                    return None;
+                }
+                fields.insert("path".into(), Scalar(path.clone()));
+            }
             Self::RefusedDate { text, .. }
             | Self::RefusedCommitId { text, .. }
             | Self::RefusedPath { text, .. }
@@ -1924,6 +1949,7 @@ impl Finding {
             | Self::UnderivableFolderMatrix { .. }
             | Self::InactiveProseOwner { .. }
             | Self::NothingGoverned { .. }
+            | Self::UnreadTests { .. }
             | Self::UngovernedActivation { .. }
             | Self::VacuousSurface { .. }
             | Self::UndeclaredBurnSurface { .. }
@@ -2068,6 +2094,7 @@ impl Finding {
             Self::MissingConstantWarrant { .. } => "missing_constant_warrant",
             Self::NothingGoverned { .. } => "nothing_governed",
             Self::InactiveProseOwner { .. } => "inactive_prose_owner",
+            Self::UnreadTests { .. } => "unread_tests",
             Self::UngovernedActivation { .. } => "ungoverned_activation",
             Self::VacuousSurface { .. } => "vacuous_surface",
             Self::UntrackedPath { .. } => "untracked_path",
@@ -2853,6 +2880,7 @@ impl fmt::Display for Finding {
                 formatter,
                 "activation: every activation governs nothing: {cause}"
             ),
+            Self::UnreadTests { path, reason, .. } => write!(formatter, "{path}: {reason}"),
             Self::UngovernedActivation { owner, policies } => {
                 write!(
                     formatter,

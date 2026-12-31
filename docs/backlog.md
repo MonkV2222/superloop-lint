@@ -6,13 +6,21 @@ Requests guide work on interoperability, publishing and authoring conventions. W
 
 ## Planned work
 
-### Keep a missing constant pin visible (S, 29 December)
+### Count unread tests only when the files are known (S, 31 December)
 
-**Need.** When a constant's identity stands in `#[doc = "…"]` or a one-line `/** … */`, `project --write` can drop the missing pin finding and exit 0 without writing the pin.
+**Need.** When an owner’s only selected Python test file is missing, `check` reports its absence and says no Python test file was selected. In `as-written`, a closed folder can leave a false count for a Python example or a group of files.
 
-**Change.** Keep each source's findings until the writer has located the identity and written the pin.
+**Change.** Use the reader’s failure to suppress the second message and hold the allowance comparison when a folder hides an input.
 
-**Done when.** For both spellings the pin is written or the finding stays.
+**Done when.** A missing file is named once and an unseen file never counts as zero.
+
+### Start Rust discovery below the repository root (M, 29 December)
+
+When the root has no manifest, start from a single outermost Cargo.toml. Check owners and dependency edges before deriving labels.
+
+### Recognise more Rust test attributes (S, 29 December)
+
+Decide which attributes such as `#[rstest]` identify tests and how to count their cases.
 
 ### Escape terminal controls in JSON (S, 28 December)
 
@@ -22,17 +30,9 @@ Requests guide work on interoperability, publishing and authoring conventions. W
 
 **Done when.** Reports, `burn` and other results on standard output use one encoder. Both streams escape the range and parsed strings retain their values.
 
-### Ask what decides each location (M, 27 December)
-
-**Need.** Conventional roots can miss packages, tests and installed documentation.
-
-**Change.** Decide Python test roots in inventory policy. Apply Rust census conventions relative to each member and consult library targets for projection and indexing. Distinguish Git stores from reserved names, including nested markers. Give installed help a reachable guide. Retain explicit digest absence without a reliable running-image handle.
-
-**Done when.** Alternate layouts and ordinary defaults have witnesses and installed help works away from source.
-
 ### Reconcile remaining reader documentation and classification (S, 28 December)
 
-Review package-relative legacy classification, nested Git explanations, finding order and the documented label tuple against the implementation. Keep these separate from deciding whether a selected input was read.
+Apply the index exception for the library root to the library target, not to the name `src/lib.rs`. Distinguish Git stores from reserved names and preserve digest absence when the executable cannot be identified. Judge tests by each file’s owner so a package owner’s activation does not extend to an inactive partition. Review package-relative legacy classification, nested Git explanations, finding order and the documented label tuple against the implementation. Keep these separate from deciding whether a selected input was read.
 
 ### Make the file census predictable (S, 28 September)
 
@@ -104,7 +104,7 @@ Review package-relative legacy classification, nested Git explanations, finding 
 
 - **Export statement text by kind (28 December).** Optionally include each selected statement's text from its label definition up to the next label definition or heading, or EOF, for statement-by-statement release comparison.
 
-- **Workspace discovery.** Decide whether to honour `workspace.exclude` (27 December). Exclusions change which packages supply owners, dependency edges and writer inputs. Review a glob with both included and excluded packages before changing the selection.
+- **Workspace discovery.** Decide whether to honour `workspace.exclude` (27 December). Exclusions change which packages supply owners, dependency edges and writer inputs. Review a glob with both included and excluded packages before changing the selection. Compare a member pattern containing `[ab]` with Cargo, since discovery treats the brackets as literal characters.
 
 - **Interoperability.** Compare producer and benchmark cases (1 November) and check declaration compatibility with a small shared suite (11 December).
 
@@ -145,3 +145,13 @@ Review package-relative legacy classification, nested Git explanations, finding 
 - Treating letter-suffixed numbers as list markers would change the parser’s interpretation of ordinary prose.
 
 - Imposing reader and grammar limits needs evidence of a workload that warrants them.
+
+- Comparing target paths misses modules and reports targets without tests.
+
+- Reporting every Python test name flags helpers beside selected tests.
+
+- Reading pytest settings would tie selection to one framework.
+
+- Embedding the guide in JSON help makes it hard to read.
+
+- Writing pins inside documentation attributes and one-line blocks adds two spellings without a known need.

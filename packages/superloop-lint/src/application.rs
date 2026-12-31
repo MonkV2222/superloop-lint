@@ -857,9 +857,9 @@ impl EmittingPolicy {
             | Finding::ParticipatingTrackingCell { .. } => Some("labels.outlines-conform"),
             Finding::ReachDeclarationDivergence { .. }
             | Finding::ReachDeclarationOmission { .. } => Some("owners.reach-conform"),
-            Finding::MissingInventoryLabel { .. } | Finding::MisplacedInventoryLabel { .. } => {
-                Some("profile.tests-conform")
-            }
+            Finding::UnreadTests { .. }
+            | Finding::MissingInventoryLabel { .. }
+            | Finding::MisplacedInventoryLabel { .. } => Some("profile.tests-conform"),
             Finding::OrphanTodoLabel { .. } => Some("profile.todos-conform"),
             Finding::OrphanLegacyLabel { .. } => Some("profile.legacy-conform"),
             Finding::MissingClaimStatement { .. }
@@ -1111,7 +1111,7 @@ fn subject_is_tolerated(
         return false;
     };
     let occurrence = seen.entry((pair.clone(), subject.clone())).or_default();
-    *occurrence += 1;
+    *occurrence += finding.occurrences() as u64;
     let Some(Rows::Allowances(rows)) = lists.get(pair) else {
         return false;
     };
@@ -1147,7 +1147,8 @@ pub fn governing_owner<'a>(partition: &'a PartitionPlan, finding: &'a Finding) -
 /// The owner a content policy's finding names, where it names one.
 fn named_owner(finding: &Finding) -> Option<&str> {
     match finding {
-        Finding::SpdxMultiplyIncluded { owner, .. }
+        Finding::UnreadTests { owner, .. }
+        | Finding::SpdxMultiplyIncluded { owner, .. }
         | Finding::SpdxUngovernedPath { owner, .. }
         | Finding::SpdxUncataloguedType { owner, .. }
         | Finding::SpdxLinkedPath { owner, .. }

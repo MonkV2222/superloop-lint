@@ -173,7 +173,7 @@ where
 }
 
 #[derive(Parser)]
-#[command(name = COMMAND, version, about = "Check the corpus against the label calculus of ADR-T-014")]
+#[command(name = COMMAND, version, about = "Check the corpus against the label rules")]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -218,7 +218,7 @@ enum Command {
     },
     /// Check every carrier source and report every finding.
     #[command(
-        long_about = "Run in the directory containing .linter or pass --root DIR. Redirect JSON stdout to a file outside the checkout. Setup requires owners.toml, environments.toml, policies.toml, lists.toml and shape.toml in .linter plus active policy documents. Selected Python tests use SUPERLOOP_LINT_PYTHON or try python3 then python on PATH with isolated mode, string AST constants, source end positions and compatible syntax. See First check in the package README."
+        long_about = concat!("Run in the directory containing .linter or pass --root DIR. Redirect JSON stdout to a file outside the checkout. Setup requires owners.toml, environments.toml, policies.toml, lists.toml and shape.toml in .linter plus active policy documents. Selected Python tests use SUPERLOOP_LINT_PYTHON or try python3 then python on PATH with isolated mode, string AST constants, source end positions and compatible syntax. Rust tests come from .rs files under src/ and tests/ in packages found through the root Cargo.toml. Python tests come from test_*.py under ci/ and tests/ relative to the deepest containing package or the repository root. A suffix alone (*_test.py) does not qualify. Set the universe in .linter/shape.toml. git-tracked skips untracked files. tracked-exclusive reports untracked files unless an ignore row covers them. See First check at https://github.com/coraxloop/superloop-lint/blob/v", env!("CARGO_PKG_VERSION"), "/packages/superloop-lint/README.md#first-check--secindexlinterfirst-check")
     )]
     Check {
         /// Repository root whose carrier is checked.
@@ -326,8 +326,7 @@ enum Command {
         #[arg(long)]
         policy: Vec<String>,
     },
-    /// Verify, or regenerate, three generated surfaces: both projections of ADR-T-017 and
-    /// the constant pins of ADR-T-018.
+    /// Verify, or regenerate, three generated surfaces: test indexes, folder matrices and constant pins.
     Project {
         /// Repository root whose projections are verified.
         #[arg(long, default_value = ".")]
@@ -461,9 +460,9 @@ impl Command {
 /// The inventory profiles the fix mode can sweep.
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Profile {
-    /// The test profile of ADR-T-015.
+    /// Test labels.
     Test,
-    /// The to-do profile of ADR-T-016.
+    /// To-do labels.
     Todo,
 }
 

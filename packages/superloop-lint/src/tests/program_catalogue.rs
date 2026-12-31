@@ -219,10 +219,17 @@ fn catalogue_refusal_and_list_codecs_are_exact() {
         policy: String::from("labels.mints-unheard-of"),
     };
 
+    let message = refusal.to_string();
+    let (diagnosis, names) = message
+        .split_once(". Known labels policies: ")
+        .expect("policy names");
     assert_eq!(
-        refusal.to_string(),
-        ".linter/policies.toml: labels.mints-unheard-of: this binary catalogues no such policy. See the policy table in the package README."
+        diagnosis,
+        ".linter/policies.toml: labels.mints-unheard-of: this binary catalogues no such policy"
     );
+    let names: Vec<_> = names.split(", ").collect();
+    assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(names.iter().all(|name| name.starts_with("labels.")));
 
     for file in [POLICIES_FILE, "lists.toml"] {
         let refusal = Refusal::UnknownPolicy {
@@ -232,7 +239,7 @@ fn catalogue_refusal_and_list_codecs_are_exact() {
         assert_eq!(
             refusal.to_string(),
             format!(
-                ".linter/{file}: assembly.retired-current: this binary catalogues no such policy; use assembly.publications-current"
+                ".linter/{file}: assembly.retired-current: this binary catalogues no such policy; use assembly.publications-current. Known assembly policies: assembly.publications-current"
             )
         );
     }

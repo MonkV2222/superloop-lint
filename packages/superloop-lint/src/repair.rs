@@ -157,17 +157,18 @@ fn shell(words: &[String]) -> String {
         .map(|(index, word)| {
             let root = index > 0 && words[index - 1] == "--root";
             if let Some(value) = word.strip_prefix("--root=") {
-                return format!("--root='{}'", value.replace('\'', "'\\''"));
+                return format!("--root={}", Repair::quote_argument(value, cfg!(windows)));
             }
-            if !root
-                && !word.is_empty()
+            if cfg!(windows) || root {
+                Repair::quote_argument(word, cfg!(windows))
+            } else if !word.is_empty()
                 && word
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_./:-".contains(&byte))
             {
                 word.clone()
             } else {
-                format!("'{}'", word.replace('\'', "'\\''"))
+                Repair::quote_argument(word, false)
             }
         })
         .collect::<Vec<_>>()
@@ -175,6 +176,24 @@ fn shell(words: &[String]) -> String {
 }
 
 impl Repair {
+    /// Render a path for a printed repair, leaving the argument vector intact.
+    #[must_use]
+    pub fn quote_argument(word: &str, windows: bool) -> String {
+        if !windows {
+            return format!("'{}'", word.replace('\'', "'\\''"));
+        }
+        if !word.is_empty()
+            && word
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_./:-\\".contains(&byte))
+        {
+            return word.to_owned();
+        }
+        // A Windows argument parser consumes half the backslashes before the final quote.
+        let tail = word.trim_end_matches('\\').len();
+        format!("\"{word}{}\"", &word[tail..])
+    }
+
     pub(crate) const fn embedded() -> Self {
         Self::Edit {
             text: None,
@@ -850,6 +869,13 @@ impl Finding {
             Self::RefusedConstantValue { program, .. } => {
                 Repair::edit(format!("Declare a value admitted by {program}."))
             }
+            Self::MissingConstantPin { expected, .. } | Self::WrongConstantPin { expected, .. }
+                if context.invocation.is_some() && !context.writable && context.adoption.is_none() =>
+            {
+                Repair::edit(format!(
+                    "The pin for {expected} was not written. Put the identity alone on a /// line and run superloop-lint project --write again. If a finding says the file could not be written, repair that first."
+                ))
+            }
             Self::MissingConstantPin { .. } => Repair::action(
                 "Regenerate the pin.".into(),
                 context.sweep(),
@@ -883,6 +909,18 @@ impl Finding {
                 }
             }
             Self::InactiveProseOwner { .. } => Repair::embedded(),
+            Self::UnreadTests { failed: true, .. } => {
+                Repair::edit("Restore access to the source and run check again.")
+            }
+            Self::UnreadTests { owner, path, .. } => {
+                let pair = Pair::singleton(owner, "profile.tests-conform");
+                Repair::action(
+                    format!("Review all findings for this owner and policy before accepting {path}."),
+                    context.invocation.as_ref(),
+                    Action::Append(&pair),
+                    false,
+                )
+            }
             Self::UngovernedActivation { .. } => {
                 Repair::edit("Check the owner’s inclusion rows in .linter/owners.toml.")
             }

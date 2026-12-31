@@ -2267,9 +2267,9 @@ fn an_unknown_name_refuses_the_snapshot() {
         (POLICIES_FILE, "assembly.retired-current"),
         (LISTS_FILE, "PROJECTB : assembly.retired-current"),
     ] {
-        assert!(refusals(&root).iter().any(|refusal| refusal.to_string() == format!(
-            ".linter/{file}: {policy}: this binary catalogues no such policy; use assembly.publications-current"
-        )));
+        assert!(refusals(&root).iter().any(|refusal| refusal.to_string().starts_with(&format!(
+            ".linter/{file}: {policy}: this binary catalogues no such policy; use assembly.publications-current. Known assembly policies: "
+        ))));
     }
 
     let policies = POLICIES.replace("labels.mints-well-formed", "Labels");

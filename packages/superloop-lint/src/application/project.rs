@@ -315,6 +315,22 @@ pub(super) fn projection_writable(
     }
 }
 
+fn pin_counts(findings: &[Finding]) -> BTreeMap<PathBuf, (usize, usize)> {
+    let mut edits = BTreeMap::<PathBuf, (usize, usize)>::new();
+    for finding in findings {
+        match finding {
+            Finding::MissingConstantPin { location, .. } => {
+                edits.entry(location.path().to_owned()).or_default().0 += 1;
+            }
+            Finding::WrongConstantPin { location, .. } => {
+                edits.entry(location.path().to_owned()).or_default().1 += 1;
+            }
+            _ => {}
+        }
+    }
+    edits
+}
+
 pub(super) fn sweep_constants(
     plan: &ProjectionWritePlan<'_>,
     subscription: &Subscription<'_>,
@@ -349,19 +365,7 @@ pub(super) fn sweep_constants(
         return outcome;
     }
 
-    let mut edits = BTreeMap::<PathBuf, (usize, usize)>::new();
-    findings.extend(constant_findings.into_iter().filter(|finding| {
-        match finding {
-            Finding::MissingConstantPin { location, .. } => {
-                edits.entry(location.path().to_owned()).or_default().0 += 1;
-            }
-            Finding::WrongConstantPin { location, .. } => {
-                edits.entry(location.path().to_owned()).or_default().1 += 1;
-            }
-            _ => return true,
-        }
-        false
-    }));
+    let mut edits = pin_counts(&constant_findings);
     let mut by_source: BTreeMap<PathBuf, Vec<&CoveredConstant>> = BTreeMap::new();
 
     for constant in governed {
@@ -383,11 +387,13 @@ pub(super) fn sweep_constants(
                     path: crate::pattern::display_path(&path),
                     message: error.to_string(),
                 });
+                edits.remove(&path);
                 continue;
             }
         };
 
         let Some(rewritten) = write_pins(&text, &constants) else {
+            edits.remove(&path);
             continue;
         };
 
@@ -405,10 +411,26 @@ pub(super) fn sweep_constants(
                 path: crate::pattern::display_path(&path),
                 message: error.to_string(),
             });
-        } else if let Some((missing, stale)) = edits.get(&path) {
-            outcome.bootstrapped += missing;
-            outcome.rewritten += stale;
+            edits.remove(&path);
         }
+    }
+
+    // Count only pins the reader can verify, even when a file changed.
+    let (published, failures) =
+        take_planned_constant_census(root, plan.profiles().constant_sources());
+    for failure in failures {
+        if !findings.contains(&failure) {
+            edits.clear();
+            findings.push(failure);
+        }
+    }
+    let (_, _, remaining) = analyze_constants(&published, subscription);
+    let outstanding = pin_counts(&remaining);
+    findings.extend(remaining);
+    for (path, (missing, stale)) in edits {
+        let (absent, wrong) = outstanding.get(&path).copied().unwrap_or_default();
+        outcome.bootstrapped += missing.saturating_sub(absent);
+        outcome.rewritten += stale.saturating_sub(wrong);
     }
 
     outcome

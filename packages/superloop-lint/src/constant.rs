@@ -669,6 +669,7 @@ pub struct CoveredConstant {
     path: PathBuf,
     identity: Label,
     program: Program,
+    documentation: std::ops::Range<usize>,
     identity_line: String,
     pins: Vec<Label>,
     carried: bool,
@@ -1003,6 +1004,7 @@ fn cover_one(
         path: declaration.path().to_path_buf(),
         identity: identity.clone(),
         program,
+        documentation: doc.first_line().saturating_sub(1)..doc.last_line(),
         identity_line: doc_line(&doc.lines()[index]).to_owned(),
         pins,
         carried: standing,
@@ -1660,11 +1662,14 @@ pub fn write_pins(text: &str, covered: &[&CoveredConstant]) -> Option<String> {
     let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
     let mut written = false;
 
-    for constant in covered {
-        let Some(index) = lines
-            .iter()
-            .position(|line| is_line(line, constant.identity_line()))
-        else {
+    // Work upwards so inserting a pin preserves every earlier documentation range.
+    for constant in covered.iter().rev() {
+        let range = constant.documentation.clone();
+        let Some(index) = lines.get(range.clone()).and_then(|docs| {
+            docs.iter()
+                .position(|line| is_line(line, constant.identity_line()))
+                .map(|offset| range.start + offset)
+        }) else {
             continue;
         };
 

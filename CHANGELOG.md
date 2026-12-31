@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.42.0
+
+### What may change for you
+
+- `check` now exits 3 with `unread_tests` when an owner uses `profile.tests-conform` and has Rust tests that were not read, or files with Python test names but no Python test file that was read. Before, it said nothing. Move Rust tests under `src/` or `tests/` in a package of the root `Cargo.toml`, or add their package to its members. For a workspace in a subfolder, a `.linter` folder beside its `Cargo.toml` checks that folder only. Python tests are read from `test_*.py` under `ci/` and `tests/`. To accept what remains, first review all findings of that owner and policy. `superloop-lint burn --append --owner OWNER --policy profile.tests-conform` accepts all of them that can be accepted. Restore files that cannot be read.
+- `project --write` now exits 3 when a constant pin could not be written. It could exit 0 before. Put the identity alone on a `///` line and run it again.
+- When two constants share an identity or a module comment shows it, each pin now goes to the constant that supplies its value.
+- On Windows, printed repair commands now work in both PowerShell and `cmd.exe` for ordinary paths, including paths with spaces.
+
 ## 0.41.0
 
 ### What may change for you
