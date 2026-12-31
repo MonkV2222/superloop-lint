@@ -1,0 +1,10 @@
+# Optional v0.44.0 test setup for macOS. Run from the workspace root with Rust nightly.
+# cargo --config .cargo/macos.toml generate-lockfile
+# cargo --config .cargo/macos.toml test --locked --workspace --profile gate --no-fail-fast
+# cargo fmt --all -- --check
+# cargo clippy --config .cargo/macos.toml --locked --workspace --all-targets -- -D warnings
+#
+# Only the executable fixture writer needs the downstream test package.
+# The other shared packages keep their upstream pins.
+[patch."https://github.com/coraxloop/superloop-tools-shared"]
+superloop-test-support = { git = "https://github.com/MonkV2222/superloop-tools-shared", rev = "010a854bfaaf4f27b5341094133351cccccc3568" }
