@@ -69,6 +69,36 @@ fn construct_fixtures_have_stable_bytes() {
     }
 }
 
+fn binary_digest(binary: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(fs::read(binary).expect("binary bytes"))
+        .iter()
+        .flat_map(|byte| {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            [
+                char::from(HEX[usize::from(byte >> 4)]),
+                char::from(HEX[usize::from(byte & 15)]),
+            ]
+        })
+        .collect()
+}
+
+fn assert_digest_absence(identity: &serde_json::Value, reason: &str) {
+    assert_eq!(
+        identity.get("artifact_sha256"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(identity["digest_absence"], reason);
+}
+
+fn assert_version_absence(message: &str, reason: &str) {
+    assert!(
+        message.contains(&format!("artifact digest unavailable ({reason})")),
+        "{message}"
+    );
+    assert!(!message.contains(&format!("sha256:{reason}")), "{message}");
+}
+
 /// Both version spellings, findings, clean reports and startup refusals identify
 /// the same executable bytes without consulting a sidecar.
 ///
@@ -79,18 +109,8 @@ fn construct_fixtures_have_stable_bytes() {
 /// ´test:integration:build-identity-survives-versions-results-and-refusals´
 #[test]
 fn build_identity_survives_versions_results_and_refusals() {
-    use sha2::{Digest, Sha256};
     let binary = env!("CARGO_BIN_EXE_superloop-lint");
-    let digest: String = Sha256::digest(fs::read(binary).expect("binary bytes"))
-        .iter()
-        .flat_map(|byte| {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            [
-                char::from(HEX[usize::from(byte >> 4)]),
-                char::from(HEX[usize::from(byte & 15)]),
-            ]
-        })
-        .collect();
+    let digest = cfg!(target_os = "linux").then(|| binary_digest(binary));
     let root = tempfile::tempdir().expect("fixture");
     let path = root.path().join("clean.md");
     fs::write(&path, "A paragraph.\n").expect("source");
@@ -126,11 +146,18 @@ fn build_identity_survives_versions_results_and_refusals() {
             let identity = &value["identity"];
             assert!(identity.get("source_tree").is_some());
             assert!(value.get("runtime").is_none());
-            assert_eq!(
-                identity["artifact_sha256"], digest,
-                "{arguments:?}: {value}"
-            );
-            assert_eq!(identity["digest_absence"], serde_json::Value::Null);
+            if let Some(digest) = digest.as_deref() {
+                assert_eq!(
+                    identity["artifact_sha256"], digest,
+                    "{arguments:?}: {value}"
+                );
+                assert_eq!(
+                    identity.get("digest_absence"),
+                    Some(&serde_json::Value::Null)
+                );
+            } else {
+                assert_digest_absence(identity, "no-running-image-handle");
+            }
             assert_eq!(identity["version"], env!("CARGO_PKG_VERSION"));
             assert_eq!(
                 identity["source_state"],
@@ -157,12 +184,12 @@ fn build_identity_survives_versions_results_and_refusals() {
                     value["fields"]["version"],
                     concat!("superloop-lint ", env!("CARGO_PKG_VERSION"))
                 );
-                assert!(
-                    value["message"]
-                        .as_str()
-                        .expect("message")
-                        .contains(&digest)
-                );
+                let message = value["message"].as_str().expect("message");
+                if let Some(digest) = digest.as_deref() {
+                    assert!(message.contains(digest), "{message}");
+                } else {
+                    assert_version_absence(message, "no-running-image-handle");
+                }
                 assert_eq!(output.stdout, b"");
                 assert!(output.status.success());
             }
@@ -231,19 +258,16 @@ fn execute_only_linter_keeps_judging_with_named_digest_absence() {
             &output.stdout
         };
         let record: serde_json::Value = serde_json::from_slice(bytes).expect("record");
-        assert_eq!(
-            record["identity"]["artifact_sha256"],
-            serde_json::Value::Null
-        );
-        assert_eq!(record["identity"]["digest_absence"], "unreadable");
+        let reason = if cfg!(target_os = "linux") {
+            "unreadable"
+        } else {
+            "no-running-image-handle"
+        };
+        assert_digest_absence(&record["identity"], reason);
         if record["kind"] == "version" {
             assert!(bytes.starts_with(b"{\"message\":"));
             let message = record["message"].as_str().expect("version message");
-            assert!(
-                message.contains("artifact digest unavailable (unreadable)"),
-                "{message}"
-            );
-            assert!(!message.contains("sha256:unreadable"), "{message}");
+            assert_version_absence(message, reason);
         }
     }
 }

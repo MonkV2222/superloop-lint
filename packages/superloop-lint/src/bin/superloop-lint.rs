@@ -1198,7 +1198,20 @@ mod identity_tests {
         let record: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(record["kind"], kind);
         assert_eq!(record["identity"]["repository"], "superloop-lint");
-        assert!(record["identity"]["artifact_sha256"].is_string());
+        let identity = &record["identity"];
+        if cfg!(target_os = "linux") {
+            assert!(identity["artifact_sha256"].is_string());
+            assert_eq!(
+                identity.get("digest_absence"),
+                Some(&serde_json::Value::Null)
+            );
+        } else {
+            assert_eq!(
+                identity.get("artifact_sha256"),
+                Some(&serde_json::Value::Null)
+            );
+            assert_eq!(identity["digest_absence"], "no-running-image-handle");
+        }
         assert!(record["fields"].get("payload").is_none());
         assert!(record["fields"].get("location").is_none());
     }

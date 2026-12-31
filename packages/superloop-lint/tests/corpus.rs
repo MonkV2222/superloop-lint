@@ -8280,6 +8280,25 @@ fn byte_digest(bytes: &[u8]) -> String {
     digest
 }
 
+fn assert_artifact_identity(identity: &serde_json::Value) {
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            identity["artifact_sha256"],
+            byte_digest(&fs::read(env!("CARGO_BIN_EXE_superloop-lint")).expect("binary bytes"))
+        );
+        assert_eq!(
+            identity.get("digest_absence"),
+            Some(&serde_json::Value::Null)
+        );
+    } else {
+        assert_eq!(
+            identity.get("artifact_sha256"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(identity["digest_absence"], "no-running-image-handle");
+    }
+}
+
 /// Frozen semantic bytes exclude runtime evidence as well as build identity.
 ///
 /// # Panics
@@ -8313,10 +8332,7 @@ fn frozen_bytes(name: &str, bytes: &[u8], expected_len: usize, expected_digest: 
     let bytes = if bytes.starts_with(b"{\"identity\":") {
         let value: serde_json::Value = serde_json::from_slice(bytes).expect("identified report");
         assert_eq!(value["identity"]["schema"], 1);
-        assert_eq!(
-            value["identity"]["artifact_sha256"],
-            byte_digest(&fs::read(env!("CARGO_BIN_EXE_superloop-lint")).expect("binary bytes"))
-        );
+        assert_artifact_identity(&value["identity"]);
         // Consume only provenance values, retaining the semantic bytes verbatim.
         // Runtime contains a nested object, so a first-brace search is not enough.
         let mut remaining = &bytes[1..];
@@ -9838,10 +9854,7 @@ fn citation_sites_preserve_resolved_addresses() {
         String::from_utf8_lossy(&output.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("protocol");
-    assert_eq!(
-        report["identity"]["artifact_sha256"],
-        byte_digest(&fs::read(env!("CARGO_BIN_EXE_superloop-lint")).expect("binary bytes"))
-    );
+    assert_artifact_identity(&report["identity"]);
     assert_eq!(
         report,
         serde_json::json!({
