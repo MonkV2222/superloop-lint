@@ -527,6 +527,7 @@ fn check_reports_an_unformatted_file_without_writing_it() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
         .args(["fmt", "--check"])
+        .env("RUST_LOG", "info")
         .current_dir(root.path())
         .arg(".")
         .output()
