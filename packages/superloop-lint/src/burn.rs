@@ -1821,26 +1821,50 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_surface_opening_with_bytes_that_are_not_text_reaches_only_its_own_tree() {
+        use crate::pattern::BytePath;
         use std::os::unix::ffi::OsStringExt as _;
+
+        // Check the raw byte even when the volume requires UTF-8 names.
+        let pattern = AbnfPattern::parse(r#"%xE9 [ "/" *PATHCHAR ]"#).expect("surface pattern");
+        let places = areas::places(&pattern);
+        let raw = BytePath::from_bytes(b"\xE9/a.md").expect("byte path");
+        let sibling = BytePath::from_bytes("雪/a.md".as_bytes()).expect("UTF-8 path");
+        assert!(pattern.admits_path(&raw));
+        assert!(!pattern.admits_path(&sibling));
+        assert_eq!(places, [Place::from_bytes(b"\xE9")]);
+        assert!(places[0].under(&raw));
+        assert!(!places[0].under(&sibling));
+        assert_eq!(raw.display(), "%E9/a.md");
 
         let root = tempfile::tempdir().expect("temporary directory");
         let byte_directory = root.path().join(std::ffi::OsString::from_vec(vec![0xE9]));
-        fs::create_dir(&byte_directory).expect("byte directory");
+        let (byte_directory, trees, expected) = match fs::create_dir(&byte_directory) {
+            Ok(()) => (byte_directory, places, "%E9/a.md"),
+            #[cfg(target_os = "macos")]
+            Err(error) if error.raw_os_error() == Some(nix::libc::EILSEQ) => {
+                // The UTF-8 spelling of 雪 starts with the same byte.
+                let directory = root.path().join("雪");
+                fs::create_dir(&directory).expect("UTF-8 directory");
+                let pattern =
+                    AbnfPattern::parse(r#"%xE9.9B.AA [ "/" *PATHCHAR ]"#).expect("UTF-8 pattern");
+                (directory, areas::places(&pattern), "%E9%9B%AA/a.md")
+            }
+            Err(error) => panic!("byte directory: {error}"),
+        };
         fs::write(byte_directory.join("a.md"), "See §1.1.\n").expect("byte source");
         fs::create_dir(root.path().join("docs")).expect("docs directory");
         fs::write(root.path().join("docs/b.md"), "See §2.2.\n").expect("other source");
         let corpus = CorpusPlan::compile(root.path(), UniverseKind::AsWritten, &[]);
-        let pattern = AbnfPattern::parse(r#"%xE9 [ "/" *PATHCHAR ]"#).expect("surface pattern");
         let list = BurnList::new(
             "section references",
             Shape::Legacy(&[LegacyRule::SectionNumber]),
-            areas::places(&pattern),
+            trees,
             Vec::new(),
         );
         let (taken, findings) = census(root.path(), &list, &corpus, &BTreeMap::new());
         assert_eq!(findings, Vec::new());
         assert_eq!(taken.files_scanned(), 1);
         assert_eq!(taken.total(), 1);
-        assert_eq!(taken.rows()[0].path, "%E9/a.md");
+        assert_eq!(taken.rows()[0].path, expected);
     }
 }
