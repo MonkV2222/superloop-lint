@@ -147,15 +147,24 @@ fn project_refusal_retains_one_observation() {
 #[test]
 fn project_publication_failure_is_classified_once() {
     let root = fixtures::characterization_projection_fixture();
-    let full = std::fs::OpenOptions::new()
+    #[cfg(not(target_os = "macos"))]
+    let failed_stdout = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
         .expect("full device");
+    #[cfg(target_os = "macos")]
+    let failed_stdout = {
+        // Darwin has no full device. Close the reader before spawn so the
+        // first write fails regardless of when the child is scheduled.
+        let (reader, writer) = std::io::pipe().expect("stdout pipe");
+        drop(reader);
+        writer
+    };
     let output = Command::new(env!("CARGO_BIN_EXE_superloop-lint"))
         .env("RUST_LOG", "off")
         .current_dir(root.path())
         .args(["project", "--write", "--root", "."])
-        .stdout(Stdio::from(full))
+        .stdout(Stdio::from(failed_stdout))
         .output()
         .expect("project stdout failure");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
